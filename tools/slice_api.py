@@ -24,7 +24,39 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from flatten_profile import index, resolve  # noqa: E402
 import settings_schema as schema  # noqa: E402
 
-API_VERSION = 2
+API_VERSION = 3
+
+# Operacoes de preparo testadas no Orca 2.5.1 CLI (ARM64). Aplicadas na ordem pedida.
+PREP_OPS = {
+    "rotate_x": ("--rotate-x", float), "rotate_y": ("--rotate-y", float), "rotate_z": ("--rotate", float),
+    "scale": ("--scale", float), "lay_flat": ("--ground-largest-face", None),
+    "orient": ("--orient", None), "repair": ("--repair", None),
+}
+
+
+def read_stl_triangles(path):
+    """Triangulos (9 floats) de um STL binario ou ASCII."""
+    import struct
+    data = pathlib.Path(path).read_bytes()
+    if data[:5] == b"solid" and b"facet" in data[:1000]:
+        vs = [tuple(map(float, l.split()[1:4])) for l in data.decode(errors="ignore").splitlines()
+              if l.strip().startswith("vertex")]
+        return [vs[i] + vs[i + 1] + vs[i + 2] for i in range(0, len(vs) - 2, 3)]
+    n = struct.unpack("<I", data[80:84])[0]
+    return [struct.unpack("<9f", data[84 + i * 50 + 12:84 + i * 50 + 48]) for i in range(n)]
+
+
+def write_stl(tris, path):
+    import struct
+    with open(path, "wb") as fh:
+        fh.write(b"Fatiador".ljust(80, b"\0"))
+        fh.write(struct.pack("<I", len(tris)))
+        for t in tris:
+            fh.write(struct.pack("<3f", 0, 0, 0)); fh.write(struct.pack("<9f", *t)); fh.write(b"\0\0")
+    xs, ys, zs = [t[0::3] for t in tris], [t[1::3] for t in tris], [t[2::3] for t in tris]
+    flat = lambda a: [v for row in a for v in row]
+    fx, fy, fz = flat(xs), flat(ys), flat(zs)
+    return [round(max(fx) - min(fx), 2), round(max(fy) - min(fy), 2), round(max(fz) - min(fz), 2)] if tris else [0, 0, 0]
 
 MACHINE = "Creality Ender-3 V3 SE 0.4 nozzle"
 ALLOWED_EXT = {".stl", ".3mf", ".obj", ".step", ".stp"}
@@ -197,6 +229,67 @@ class Engine:
         self._cleanup()
         return result
 
+    def prepare(self, data, filename, ops):
+        """Aplica giros/escala/deitar/orientar/reparar no motor e devolve um STL unico (posicao da mesa)."""
+        ext = pathlib.Path(filename).suffix.lower()
+        if ext not in ALLOWED_EXT:
+            raise ValueError(f"formato nao suportado: {ext or '(sem extensao)'}")
+        if not isinstance(ops, list) or len(ops) > 20:
+            raise ValueError("ops deve ser uma lista (no maximo 20 operacoes)")
+        args = []
+        for op in ops:
+            name = op.get("op") if isinstance(op, dict) else None
+            if name not in PREP_OPS:
+                raise ValueError(f"operacao desconhecida: {name}")
+            flag, kind = PREP_OPS[name]
+            if name == "orient":
+                args += [flag, "1"]
+            elif kind is None:
+                args.append(flag)
+            else:
+                v = float(op.get("value"))
+                if name == "scale" and not 0.01 <= v <= 100:
+                    raise ValueError("escala deve ficar entre 1% e 10000%")
+                if name != "scale" and not -360 <= v <= 360:
+                    raise ValueError("angulo deve ficar entre -360 e 360")
+                args += [flag, f"{v:g}"]
+        job = "prep-" + time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+        jd = self.workdir / job
+        jd.mkdir(parents=True)
+        safe = re.sub(r"[^\w.\- ]", "_", pathlib.Path(filename).name)[:100] or f"modelo{ext}"
+        model = jd / safe
+        model.write_bytes(data)
+        out = jd / "out"
+        out.mkdir()
+        cmd = [str(self.exe)] + args + ["--ensure-on-bed", "--export-stl", "--outputdir", str(out), str(model)]
+        if shutil.which("xvfb-run"):
+            cmd = ["xvfb-run", "-a"] + cmd
+        with self.lock:
+            t0 = time.time()
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+                rc, log = r.returncode, r.stdout + r.stderr
+            except subprocess.TimeoutExpired:
+                rc, log = -1, "tempo esgotado (3 min)"
+            secs = round(time.time() - t0, 1)
+        stls = sorted((out / "stl").glob("*.stl")) if (out / "stl").is_dir() else []
+        if rc != 0 or not stls:
+            self._cleanup()
+            raise RuntimeError("o motor nao conseguiu preparar o modelo\n" + "\n".join(log.splitlines()[-20:]))
+        tris = [t for f in stls for t in read_stl_triangles(f)]
+        result = jd / (pathlib.Path(safe).stem + ".stl")
+        size = write_stl(tris, result)
+        self._cleanup()
+        return {"job": job, "arquivo": result.name, "tamanho_mm": size, "triangulos": len(tris),
+                "objetos": len(stls), "segundos": secs}
+
+    def prepared_path(self, job):
+        if not re.fullmatch(r"prep-[\w\-]+", job):
+            return None
+        files = sorted((self.workdir / job).glob("*.stl"))
+        files = [f for f in files if f.parent == self.workdir / job]
+        return files[0] if files else None
+
     def gcode_path(self, job):
         if not re.fullmatch(r"[\w\-]+", job):
             return None
@@ -283,6 +376,18 @@ def make_handler(engine, token):
             if u.path == "/settings":
                 g = lambda k: (q.get(k) or [None])[0]
                 return self._json(200, engine.settings(g("process"), g("filament"), g("level") or "basico"))
+            m = re.fullmatch(r"/prepared/([\w\-]+)", u.path)
+            if m:
+                p = engine.prepared_path(m.group(1))
+                if not p:
+                    return self._json(404, {"ok": False, "erro": "modelo preparado nao encontrado"})
+                self.send_response(200)
+                self.send_header("Content-Type", "model/stl")
+                self.send_header("Content-Length", str(p.stat().st_size))
+                self.end_headers()
+                with p.open("rb") as fh:
+                    shutil.copyfileobj(fh, self.wfile)
+                return
             m = re.fullmatch(r"/gcode/([\w\-]+)", u.path)
             if m:
                 p = engine.gcode_path(m.group(1))
@@ -303,7 +408,7 @@ def make_handler(engine, token):
             q = parse_qs(u.query)
             if not self._authed(q):
                 return self._json(401, {"ok": False, "erro": "token invalido"})
-            if u.path != "/slice":
+            if u.path not in ("/slice", "/prepare"):
                 return self._json(404, {"ok": False, "erro": "rota desconhecida"})
             try:
                 n = int(self.headers.get("Content-Length", "0"))
@@ -313,6 +418,19 @@ def make_handler(engine, token):
                 return self._json(400, {"ok": False, "erro": f"arquivo vazio ou maior que {MAX_UPLOAD // 2**20} MB"})
             data = self.rfile.read(n)
             g = lambda k: (q.get(k) or [None])[0]
+            if u.path == "/prepare":
+                try:
+                    ops = json.loads(g("ops") or "[]")
+                    res = engine.prepare(data, g("filename") or "modelo.stl", ops)
+                except json.JSONDecodeError:
+                    return self._json(400, {"ok": False, "erro": "ops com JSON invalido"})
+                except ValueError as e:
+                    return self._json(400, {"ok": False, "erro": str(e)})
+                except RuntimeError as e:
+                    msg = str(e).split("\n", 1)
+                    return self._json(500, {"ok": False, "erro": msg[0], "log": msg[1] if len(msg) > 1 else ""})
+                res.update(ok=True, url=f"/prepared/{res['job']}")
+                return self._json(200, res)
             try:
                 ov = json.loads(g("overrides")) if g("overrides") else {}
                 if not isinstance(ov, dict):

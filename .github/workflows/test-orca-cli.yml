@@ -46,6 +46,20 @@ jobs:
           grep -E "total layer number|estimated printing time" out/fatiar_deitado/*.gcode | head; echo "::endgroup::"
           echo "::group::help_transform"; $O --help 2>&1 | grep -iE "rotate|scale|ground|orient|repair|export-stl|arrange|ensure" ; echo "::endgroup::"
 
+      - name: Teste ponta a ponta da API (prepare + slice com o motor real)
+        run: |
+          set -x
+          python3 tools/slice_api.py --engine "$PWD/squashfs-root/AppRun" --resources res --workdir /tmp/jobs --export-dir "" --token-file /tmp/tok --port 8765 > /tmp/api.log 2>&1 &
+          for i in $(seq 1 20); do curl -sf localhost:8765/health && break; sleep 1; done; echo
+          TOK=$(cat /tmp/tok)
+          OPS=$(python3 -c "import json,urllib.parse;print(urllib.parse.quote(json.dumps([{'op':'lay_flat'},{'op':'scale','value':1.5}])))")
+          R=$(curl -s -H "X-Token: $TOK" --data-binary @m/inclinada.stl "localhost:8765/prepare?filename=inclinada.stl&ops=$OPS"); echo "$R"
+          U=$(echo "$R" | python3 -c "import json,sys;print(json.load(sys.stdin)['url'])")
+          curl -s -H "X-Token: $TOK" -o /tmp/prep.stl "localhost:8765$U" && python3 tools/stl_info.py /tmp/prep.stl
+          OV=$(python3 -c "import json,urllib.parse;print(urllib.parse.quote(json.dumps({'enable_support':True,'support_type':'tree(auto)','support_style':'organic','sparse_infill_density':20})))")
+          curl -s -H "X-Token: $TOK" --data-binary @/tmp/prep.stl "localhost:8765/slice?filename=prep.stl&overrides=$OV" | python3 -m json.tool | head -40
+          tail -20 /tmp/api.log
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
