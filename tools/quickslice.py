@@ -13,7 +13,7 @@ MACHINE = "Creality Ender-3 V3 SE 0.4 nozzle"
 
 def pick(idx, kind, want):
     names = [n for (k, n), d in idx.items() if k == kind and str(d.get("instantiation", "true")).lower() == "true"]
-    compat = [n for n in names if MACHINE in (idx[(kind, n)].get("compatible_printers") or []) or "V3 SE" in n or "V3SE" in n]
+    compat = [n for n in names if MACHINE in (resolve(idx, kind, n).get("compatible_printers") or [])]
     for words in want:
         for n in compat:
             if all(w.lower() in n.lower() for w in words):
