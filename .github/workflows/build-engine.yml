@@ -1,0 +1,160 @@
+name: Build Creality Print engine (Linux ARM64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      creality_ref:
+        description: "CrealityOfficial/CrealityPrint commit/tag to build"
+        required: true
+        default: "eda82ef85191031f8ac3b6c420b660460ecd7d41"
+
+permissions:
+  contents: write
+
+env:
+  CP_REF: ${{ inputs.creality_ref || 'eda82ef85191031f8ac3b6c420b660460ecd7d41' }}
+
+jobs:
+  deps:
+    name: 1. Dependencies
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    outputs:
+      cache-key: ${{ steps.key.outputs.key }}
+    steps:
+      - name: Checkout CrealityPrint
+        uses: actions/checkout@v4
+        with:
+          repository: CrealityOfficial/CrealityPrint
+          ref: ${{ env.CP_REF }}
+          path: cp
+          lfs: false
+
+      - name: Cache key
+        id: key
+        run: echo "key=deps-arm64-${{ hashFiles('cp/deps/**') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore deps cache
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: cp/deps/build/destdir
+          key: ${{ steps.key.outputs.key }}
+
+      - name: Install build packages
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          pkgs=$(sed -n '/REQUIRED_DEV_PACKAGES=(/,/^)/p' cp/linux.d/debian2 | grep -v '[()]' | xargs)
+          for p in $pkgs bc xvfb; do sudo apt-get install -y "$p" || echo "::warning::skip $p"; done
+
+      - name: Build dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: cp
+        run: |
+          ./BuildLinux.sh -dr 2>&1 | tee ../deps-build.log | grep -E '^\[|Error|error:|Building' || true
+          test "${PIPESTATUS[0]}" = 0 || { tail -200 ../deps-build.log; exit 1; }
+
+      - name: Upload deps log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deps-build-log
+          path: deps-build.log
+
+  engine:
+    name: 2. Engine + package
+    needs: deps
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    steps:
+      - name: Checkout this repo
+        uses: actions/checkout@v4
+        with:
+          path: self
+
+      - name: Checkout CrealityPrint
+        uses: actions/checkout@v4
+        with:
+          repository: CrealityOfficial/CrealityPrint
+          ref: ${{ env.CP_REF }}
+          path: cp
+          lfs: false
+
+      - name: Restore deps cache
+        uses: actions/cache/restore@v4
+        with:
+          path: cp/deps/build/destdir
+          key: ${{ needs.deps.outputs.cache-key }}
+          fail-on-cache-miss: true
+
+      - name: Install build packages
+        run: |
+          sudo apt-get update
+          pkgs=$(sed -n '/REQUIRED_DEV_PACKAGES=(/,/^)/p' cp/linux.d/debian2 | grep -v '[()]' | xargs)
+          for p in $pkgs bc xvfb; do sudo apt-get install -y "$p" || echo "::warning::skip $p"; done
+
+      - name: Build CrealityPrint
+        working-directory: cp
+        run: |
+          ./BuildLinux.sh -sr 2>&1 | tee ../engine-build.log | grep -E '^\[|Error|error:|done' || true
+          test "${PIPESTATUS[0]}" = 0 || { tail -200 ../engine-build.log; exit 1; }
+          ls -la build/package build/package/bin
+
+      - name: List runtime packages
+        working-directory: cp/build/package
+        run: |
+          ldd bin/CrealityPrint | tee ../../../ldd.txt
+          grep -o '/[^ ]*\.so[^ ]*' ../../../ldd.txt | xargs -r -n1 dpkg -S 2>/dev/null \
+            | cut -d: -f1 | sort -u > runtime-packages.txt
+          cat runtime-packages.txt
+
+      - name: Smoke test (help + slice 20 mm cube on Ender-3 V3 SE)
+        continue-on-error: true
+        run: |
+          set -x
+          V=cp/build/package/resources/profiles/Creality
+          mkdir -p smoke/out
+          python3 -I self/tools/make_cube.py smoke/cube.stl
+          python3 -I self/tools/flatten_profile.py "$V" machine  "Creality Ender-3 V3 SE 0.4 nozzle" smoke/machine.json
+          python3 -I self/tools/flatten_profile.py "$V" process  "0.20mm Standard @Creality Ender-3 V3 SE 0.4 nozzle" smoke/process.json
+          python3 -I self/tools/flatten_profile.py "$V" filament "CR-PLA @Creality Ender-3 V3 SE 0.4 nozzle" smoke/filament.json
+          timeout 120 xvfb-run -a cp/build/package/CrealityPrint --cli --help > smoke/help.txt 2>&1; echo "help exit=$?"
+          time timeout 600 xvfb-run -a cp/build/package/CrealityPrint --cli --slice 0 \
+            --load-settings "smoke/machine.json;smoke/process.json" \
+            --load-filaments "smoke/filament.json" \
+            --outputdir smoke/out smoke/cube.stl > smoke/slice.txt 2>&1; echo "slice exit=$?"
+          tail -40 smoke/slice.txt
+          ls -la smoke/out
+          find smoke/out -name '*.gcode' -exec sh -c 'echo "== $1"; head -30 "$1"; grep -cE "^G1" "$1"' _ {} \;
+
+      - name: Package
+        run: |
+          SHORT=$(echo "$CP_REF" | cut -c1-8)
+          echo "SHORT=$SHORT" >> "$GITHUB_ENV"
+          mkdir -p dist
+          cp -r self/tools cp/build/package/
+          tar -C cp/build -czf dist/crealityprint-engine-arm64-$SHORT.tar.gz package
+          cp ldd.txt cp/build/package/runtime-packages.txt dist/
+          tar -czf dist/smoke-test-$SHORT.tar.gz smoke || true
+          ls -la dist
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-logs
+          path: |
+            engine-build.log
+            ldd.txt
+            smoke/
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: engine-${{ env.SHORT }}
+          name: Creality Print engine ARM64 (${{ env.SHORT }})
+          body: |
+            Creality Print built for Linux ARM64 (glibc) from CrealityOfficial/CrealityPrint@${{ env.CP_REF }}.
+            For use inside Termux + proot-distro Ubuntu. AGPL-3.0, upstream source: https://github.com/CrealityOfficial/CrealityPrint
+          files: dist/*
