@@ -46,7 +46,7 @@ jobs:
         run: |
           sudo apt-get update
           pkgs=$(sed -n '/REQUIRED_DEV_PACKAGES=(/,/^)/p' cp/linux.d/debian2 | grep -v '[()]' | xargs)
-          for p in $pkgs bc xvfb; do sudo apt-get install -y "$p" || echo "::warning::skip $p"; done
+          for p in $pkgs bc xvfb meson pkg-config nasm yasm libxft-dev libfribidi-dev libharfbuzz-dev libcairo2-dev; do sudo apt-get install -y "$p" || echo "::warning::skip $p"; done
 
       - name: Build dependencies
         if: steps.cache.outputs.cache-hit != 'true'
@@ -96,7 +96,7 @@ jobs:
         run: |
           sudo apt-get update
           pkgs=$(sed -n '/REQUIRED_DEV_PACKAGES=(/,/^)/p' cp/linux.d/debian2 | grep -v '[()]' | xargs)
-          for p in $pkgs bc xvfb; do sudo apt-get install -y "$p" || echo "::warning::skip $p"; done
+          for p in $pkgs bc xvfb meson pkg-config nasm yasm libxft-dev libfribidi-dev libharfbuzz-dev libcairo2-dev; do sudo apt-get install -y "$p" || echo "::warning::skip $p"; done
 
       - name: Build CrealityPrint
         working-directory: cp
