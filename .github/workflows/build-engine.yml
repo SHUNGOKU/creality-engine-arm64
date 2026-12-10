@@ -52,11 +52,15 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         working-directory: cp
         run: |
-          ./BuildLinux.sh -dr 2>&1 | tee ../deps-build.log | grep -E '^\[|Error|error:|Building' || true
-          test "${PIPESTATUS[0]}" = 0 || { tail -200 ../deps-build.log; exit 1; }
+          set +e
+          chmod +x ./*.sh
+          ./BuildLinux.sh -dr 2>&1 | tee ../deps-build.log | grep --line-buffered -E '^\[[0-9]+/|Error|error:|Building|Configuring'
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" != 0 ] || [ ! -d deps/build/destdir/usr/local/lib ]; then tail -300 ../deps-build.log; exit 1; fi
+          du -sh deps/build/destdir
 
-      - name: Upload deps log on failure
-        if: failure()
+      - name: Upload deps log
+        if: always() && steps.cache.outputs.cache-hit != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: deps-build-log
@@ -97,8 +101,11 @@ jobs:
       - name: Build CrealityPrint
         working-directory: cp
         run: |
-          ./BuildLinux.sh -sr 2>&1 | tee ../engine-build.log | grep -E '^\[|Error|error:|done' || true
-          test "${PIPESTATUS[0]}" = 0 || { tail -200 ../engine-build.log; exit 1; }
+          set +e
+          chmod +x ./*.sh
+          ./BuildLinux.sh -sr 2>&1 | tee ../engine-build.log | grep --line-buffered -E '^\[[0-9]+/[0-9]+\] Linking|Error|error:|done'
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" != 0 ] || [ ! -x build/package/bin/CrealityPrint ]; then tail -300 ../engine-build.log; exit 1; fi
           ls -la build/package build/package/bin
 
       - name: List runtime packages
