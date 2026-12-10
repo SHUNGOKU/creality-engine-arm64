@@ -22,6 +22,9 @@ from urllib.parse import parse_qs, quote, urlparse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from flatten_profile import index, resolve  # noqa: E402
+import settings_schema as schema  # noqa: E402
+
+API_VERSION = 2
 
 MACHINE = "Creality Ender-3 V3 SE 0.4 nozzle"
 ALLOWED_EXT = {".stl", ".3mf", ".obj", ".step", ".stp"}
@@ -78,18 +81,29 @@ class Engine:
                     return n
         return names[0] if names else None
 
-    def _flat(self, kind, name, out):
+    def _flat(self, kind, name):
         d = resolve(self.idx, kind, name)
         d.update({"inherits": "", "from": "User", "name": name})
         d.pop("instantiation", None)
+        return d
+
+    @staticmethod
+    def _write(d, out):
         out.write_text(json.dumps(d, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    def settings(self, process=None, filament=None, level="basico"):
+        process = process if process in self.processes else self.default("process")
+        filament = filament if filament in self.filaments else self.default("filament")
+        d = schema.describe(self._flat("process", process), self._flat("filament", filament), level)
+        d.update(processo=process, filamento=filament)
+        return d
 
     def _cleanup(self):
         jobs = sorted((p for p in self.workdir.iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime)
         for p in jobs[:-KEEP_JOBS]:
             shutil.rmtree(p, ignore_errors=True)
 
-    def slice(self, data, filename, process=None, filament=None, arrange=None, orient=0):
+    def slice(self, data, filename, process=None, filament=None, arrange=None, orient=0, overrides=None):
         ext = pathlib.Path(filename).suffix.lower()
         if ext not in ALLOWED_EXT:
             raise ValueError(f"formato nao suportado: {ext or '(sem extensao)'}; use {', '.join(sorted(ALLOWED_EXT))}")
@@ -108,9 +122,18 @@ class Engine:
         safe = re.sub(r"[^\w.\- ]", "_", pathlib.Path(filename).name)[:100] or f"modelo{ext}"
         model = jd / safe
         model.write_bytes(data)
-        self._flat("machine", MACHINE, jd / "cfg" / "machine.json")
-        self._flat("process", process, jd / "cfg" / "process.json")
-        self._flat("filament", filament, jd / "cfg" / "filament.json")
+        proc_cfg, fil_cfg = self._flat("process", process), self._flat("filament", filament)
+        applied = {}
+        for key, value in (overrides or {}).items():
+            field = schema.BY_KEY.get(key)
+            if field is None:
+                raise ValueError(f"parâmetro não permitido: {key}")
+            target = fil_cfg if field["target"] == "filament" else proc_cfg
+            target[key] = schema.to_profile_value(field, value, target.get(key))
+            applied[key] = target[key]
+        self._write(self._flat("machine", MACHINE), jd / "cfg" / "machine.json")
+        self._write(proc_cfg, jd / "cfg" / "process.json")
+        self._write(fil_cfg, jd / "cfg" / "filament.json")
         out = jd / "out"
         out.mkdir()
         cmd = [str(self.exe), "--slice", "0", "--arrange", str(int(arrange)), "--orient", str(int(orient)),
@@ -132,7 +155,7 @@ class Engine:
         (jd / "log.txt").write_text(log)
 
         result = {"ok": False, "job": job, "segundos": secs, "codigo_saida": rc,
-                  "maquina": MACHINE, "processo": process, "filamento": filament}
+                  "maquina": MACHINE, "processo": process, "filamento": filament, "ajustes": applied}
         rj = out / "result.json"
         if rj.exists():
             try:
@@ -239,7 +262,7 @@ def make_handler(engine, token):
             u = urlparse(self.path)
             q = parse_qs(u.query)
             if u.path == "/health":
-                return self._json(200, {"ok": True, "motor": str(engine.exe), "maquina": MACHINE})
+                return self._json(200, {"ok": True, "motor": str(engine.exe), "maquina": MACHINE, "versao_api": API_VERSION})
             if u.path == "/":
                 def opts(names, sel):
                     return "".join(f'<option{" selected" if n == sel else ""}>{html.escape(n)}</option>' for n in names)
@@ -257,6 +280,9 @@ def make_handler(engine, token):
                                         "filamentos": engine.filaments,
                                         "padrao": {"processo": engine.default("process"),
                                                    "filamento": engine.default("filament")}})
+            if u.path == "/settings":
+                g = lambda k: (q.get(k) or [None])[0]
+                return self._json(200, engine.settings(g("process"), g("filament"), g("level") or "basico"))
             m = re.fullmatch(r"/gcode/([\w\-]+)", u.path)
             if m:
                 p = engine.gcode_path(m.group(1))
@@ -288,8 +314,13 @@ def make_handler(engine, token):
             data = self.rfile.read(n)
             g = lambda k: (q.get(k) or [None])[0]
             try:
+                ov = json.loads(g("overrides")) if g("overrides") else {}
+                if not isinstance(ov, dict):
+                    raise ValueError("overrides deve ser um objeto JSON")
                 res = engine.slice(data, g("filename") or "modelo.stl", g("process"), g("filament"),
-                                   None if g("arrange") is None else int(g("arrange")), int(g("orient") or 0))
+                                   None if g("arrange") is None else int(g("arrange")), int(g("orient") or 0), ov)
+            except json.JSONDecodeError:
+                return self._json(400, {"ok": False, "erro": "overrides com JSON inválido"})
             except ValueError as e:
                 return self._json(400, {"ok": False, "erro": str(e)})
             return self._json(200 if res["ok"] else 500, res)
