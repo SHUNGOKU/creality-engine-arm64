@@ -1,0 +1,13 @@
+name: Testar atualizar.sh
+on: workflow_dispatch
+jobs:
+  t:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Simula o comando que o app manda ao Termux
+        run: |
+          export HOME=$(mktemp -d)
+          wget -q -O /tmp/atualizar.sh https://raw.githubusercontent.com/SHUNGOKU/creality-engine-arm64/5b812a5/tools/atualizar.sh && bash /tmp/atualizar.sh 5b812a5
+          ls -la $HOME/tools; cat $HOME/tools/VERSAO; grep -n "API_VERSION = " $HOME/tools/slice_api.py
+          echo "--- versao inexistente deve falhar sem estragar nada:"
+          bash /tmp/atualizar.sh 0000000 && echo "ERRO: deveria falhar" || echo "falhou como esperado"; cat $HOME/tools/VERSAO
