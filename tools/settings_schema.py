@@ -73,6 +73,9 @@ FIELDS = [
     dict(key="fan_max_speed", label="Ventoinha (máx.)", group="Filamento", type="int", unit="%",
          min=0, max=100, step=5, target="filament"),
 ]
+# Campos que so valem quando outro campo booleano esta ligado (o app deixa cinza).
+for k in ("support_type", "support_style", "support_threshold_angle", "support_on_build_plate_only"):
+    next(f for f in FIELDS if f["key"] == k)["depende"] = "enable_support"
 for f in FIELDS:
     f.setdefault("level", "basico")
     f.setdefault("target", "process")
