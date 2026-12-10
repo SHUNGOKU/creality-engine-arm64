@@ -20,6 +20,12 @@ def pick(idx, kind, want):
                 return n
     raise SystemExit(f"nenhum perfil {kind} encontrado para {MACHINE}; candidatos: {compat[:15]}")
 
+def find_vendor(res):
+    for cand in [res / "profiles" / "Creality", *sorted(res.parent.rglob("Creality"))]:
+        if (cand / "machine").is_dir() and (cand / "process").is_dir():
+            return cand
+    raise SystemExit(f"pasta de perfis Creality nao encontrada dentro de {res.parent}")
+
 def flat(idx, kind, name, out):
     d = resolve(idx, kind, name)
     d.update({"inherits": "", "from": "User", "name": name})
@@ -30,9 +36,11 @@ def main():
     exe, res, stl = map(lambda p: pathlib.Path(p).expanduser().resolve(), sys.argv[1:4])
     out = pathlib.Path(sys.argv[4] if len(sys.argv) > 4 else "saida").resolve()
     out.mkdir(parents=True, exist_ok=True)
-    idx = index(res / "profiles" / "Creality")
+    vendor = find_vendor(res)
+    print(f"perfis  : {vendor}")
+    idx = index(vendor)
     proc = pick(idx, "process", [["0.20mm", "Standard"], ["0.20mm"]])
-    fil = pick(idx, "filament", [["Generic PLA"], ["CR-PLA"], ["PLA"]])
+    fil = pick(idx, "filament", [["CR-PLA"], ["Generic PLA @"], ["PLA"]])
     print(f"maquina : {MACHINE}\nprocesso: {proc}\nfilamento: {fil}")
     cfg = out / "cfg"; cfg.mkdir(exist_ok=True)
     flat(idx, "machine", MACHINE, cfg / "machine.json")
