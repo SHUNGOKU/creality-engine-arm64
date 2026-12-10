@@ -13,6 +13,9 @@ permissions:
 
 env:
   CP_REF: ${{ inputs.creality_ref || 'eda82ef85191031f8ac3b6c420b660460ecd7d41' }}
+  # On ARM `char` is unsigned by default; the x86-oriented code (e.g. ImatiSTL) expects signed char.
+  CFLAGS: -fsigned-char
+  CXXFLAGS: -fsigned-char
 
 jobs:
   deps:
