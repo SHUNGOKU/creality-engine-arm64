@@ -25,7 +25,7 @@ jobs:
           mkdir -p m && python3 tools/make_test_models.py m && python3 tools/make_cube.py m/cubo.stl
           t() { name=$1; shift; mkdir -p "out/$name"; echo "::group::$name"; echo "+ $*";
                 $O "$@" --outputdir "out/$name" > "out/$name/log.txt" 2>&1; echo "exit=$?";
-                tail -5 "out/$name/log.txt"; ls -la "out/$name"; for f in out/$name/*.stl; do [ -f "$f" ] && python3 tools/stl_info.py "$f"; done
+                tail -5 "out/$name/log.txt"; ls -la "out/$name"; for f in out/$name/stl/*.stl out/$name/*.stl; do [ -f "$f" ] && python3 tools/stl_info.py "$f"; done
                 cat "out/$name/result.json" 2>/dev/null | head -c 600; echo; echo "::endgroup::"; }
           t export_puro --export-stl m/inclinada.stl
           t rot_x90 --rotate-x 90 --export-stl m/placa.stl
