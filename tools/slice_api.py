@@ -306,13 +306,15 @@ class Engine:
         cfgs = {"process": proc_cfg, "filament": fil_cfg, "machine": mach_cfg}
         applied = {}
         for key, value in (overrides or {}).items():
-            field = schema.BY_KEY.get(key)
-            if field is not None:  # campos do modo Basico: limites proprios do app
+            if key in orca_options.opcoes():  # qualquer opcao da tela do Orca (Basico, Simples, Avancado)
+                applied.update(orca_options.apply(cfgs, {key: value}))
+            else:
+                field = schema.BY_KEY.get(key)
+                if field is None:
+                    raise ValueError(f"parâmetro não permitido: {key}")
                 target = fil_cfg if field["target"] == "filament" else proc_cfg
                 target[key] = schema.to_profile_value(field, value, target.get(key))
                 applied[key] = target[key]
-            else:  # qualquer outra opcao da tela do Orca (Simples/Avancado)
-                applied.update(orca_options.apply(cfgs, {key: value}))
         self._write(mach_cfg, jd / "cfg" / "machine.json")
         self._write(proc_cfg, jd / "cfg" / "process.json")
         self._write(fil_cfg, jd / "cfg" / "filament.json")

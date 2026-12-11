@@ -57,6 +57,8 @@ def to_app(opt, raw):
     tipo = opt["tipo"]
     if tipo == "point" or (tipo == "string" and opt.get("vetor") and isinstance(raw, list) and len(raw) > 1):
         return ",".join(raw) if isinstance(raw, list) else raw
+    if isinstance(raw, list) and not raw and tipo == "string":
+        return ""
     v = _first(raw)
     if v is None:
         return None
@@ -76,6 +78,8 @@ def to_app(opt, raw):
             return v.strip().lower() in ("1", "true")
         if tipo == "int":
             return int(float(v))
+        if tipo == "float" and v.endswith("%"):
+            return v  # valor antigo em % num campo de mm: mostra como esta, sem converter
         if tipo in ("float", "percent"):
             return float(v.rstrip("%"))
     except ValueError:
@@ -118,12 +122,12 @@ def state(cfgs):
 
 
 # ---------------------------------------------------------------- escrita
-def _num(opt, value, label):
+def _num(opt, value, label, limits=True):
     try:
         num = float(str(value).strip().rstrip("%").replace(",", "."))
     except (TypeError, ValueError):
         raise ValueError(f"{label}: valor inválido '{value}'")
-    lo, hi = opt.get("min"), opt.get("max")
+    lo, hi = (opt.get("min"), opt.get("max")) if limits else (None, None)
     if lo is not None and num < lo:
         raise ValueError(f"{label}: o mínimo é {lo:g}")
     if hi is not None and num > hi:
@@ -159,8 +163,9 @@ def to_profile(key, value, current):
         out = f"{_num(opt, value, label):g}%"
     elif tipo == "float_or_percent":
         s = str(value).strip().replace(",", ".")
-        n = _num(opt, s, label)
-        out = f"{n:g}%" if s.endswith("%") else f"{n:g}"
+        pct = s.endswith("%")
+        n = _num(opt, s, label, limits=not pct)  # os limites do Orca sao em mm; em % nao valem
+        out = f"{n:g}%" if pct else f"{n:g}"
     elif tipo == "point":
         pts = [p.strip() for p in str(value).split(",") if p.strip()]
         for p in pts:
@@ -171,6 +176,8 @@ def to_profile(key, value, current):
         return pts if is_list else ",".join(pts)
     else:
         out = str(value)
+        if out == "" and isinstance(current, list):
+            return []
         if len(out) > 60000:
             raise ValueError(f"{label}: texto grande demais")
     if not is_list:
@@ -189,6 +196,9 @@ def apply(cfgs, overrides):
             raise ValueError(f"parâmetro não permitido: {key}")
         target = cfgs[opt["alvo"]]
         current = target.get(key, opt.get("padrao"))
-        target[key] = to_profile(key, value, current)
+        if current is not None and to_app(opt, current) == value:
+            target[key] = current  # mesmo valor do perfil: grava como esta (sem reformatar)
+        else:
+            target[key] = to_profile(key, value, current)
         applied[key] = target[key]
     return applied
