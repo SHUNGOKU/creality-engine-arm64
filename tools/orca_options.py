@@ -201,5 +201,6 @@ def apply(cfgs, overrides):
                 target[key] = current  # mesmo valor do perfil: grava como esta (sem reformatar)
         else:
             target[key] = to_profile(key, value, current)
-        applied[key] = target[key]
+        if key in target:
+            applied[key] = target[key]
     return applied
