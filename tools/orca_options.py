@@ -63,6 +63,14 @@ def to_app(opt, raw):
     v = str(v)
     if v == "nil":
         return None
+    if tipo == "enum":
+        allowed = [o["valor"] for o in opt.get("opcoes", [])]
+        if v not in allowed and v.lower() in ("0", "1", "false", "true"):  # valor antigo (bool) que o Orca converte
+            on = v.lower() in ("1", "true")
+            for cand in (("enabled", "all", "auto") if on else ("disabled", "none", "no_brim", "no ironing")):
+                if cand in allowed:
+                    return cand
+        return v
     try:
         if tipo == "bool":
             return v.strip().lower() in ("1", "true")
@@ -140,7 +148,7 @@ def to_profile(key, value, current):
         out = "1" if (value is True or str(value).lower() in ("1", "true")) else "0"
     elif tipo == "enum":
         allowed = [o["valor"] for o in opt.get("opcoes", [])]
-        if str(value) not in allowed:
+        if str(value) not in allowed and str(value) != str(_first(current)):
             raise ValueError(f"{label}: opção inválida '{value}'")
         out = str(value)
     elif tipo == "int":

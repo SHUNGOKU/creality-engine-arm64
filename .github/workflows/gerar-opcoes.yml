@@ -3,6 +3,9 @@ name: Gerar e testar todas as opções do Orca (ARM64)
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   gerar:
     runs-on: ubuntu-24.04-arm
@@ -54,6 +57,12 @@ jobs:
           curl -s -H "X-Token: $TOK" "localhost:8765/schema?level=avancado" | python3 -c "import json,sys;d=json.load(sys.stdin);print('opcoes avancado:',len(d['opcoes']))"
           curl -s -X POST -H "X-Token: $TOK" --data '{"overrides":{"ironing_type":"top"}}' localhost:8765/state | python3 -c "import json,sys;d=json.load(sys.stdin);print('erros',d['erros'],'ocultos',len(d['ocultos']),'ironing_flow oculto?','ironing_flow' in d['ocultos'])"
           python3 tools/test_overrides.py "$TOK" /tmp/cubo.stl
+
+      - name: Gravar o orca_schema.json no repositório (só se os testes passaram)
+        run: |
+          git config user.name "Claude"; git config user.email "noreply@anthropic.com"
+          git add tools/orca_schema.json
+          git diff --cached --quiet && echo "sem mudanças" || { git commit -qm "orca_schema.json com os valores padrão do Orca 2.5.1 (gerado e testado no runner ARM64)"; git push -q; git log --oneline -1; }
 
       - uses: actions/upload-artifact@v4
         if: always()
