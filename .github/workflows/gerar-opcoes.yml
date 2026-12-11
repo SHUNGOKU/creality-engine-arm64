@@ -56,7 +56,7 @@ jobs:
           TOK=$(cat /tmp/tok)
           curl -s -H "X-Token: $TOK" "localhost:8765/schema?level=avancado" | python3 -c "import json,sys;d=json.load(sys.stdin);print('opcoes avancado:',len(d['opcoes']))"
           curl -s -X POST -H "X-Token: $TOK" --data '{"overrides":{"ironing_type":"top"}}' localhost:8765/state | python3 -c "import json,sys;d=json.load(sys.stdin);print('erros',d['erros'],'ocultos',len(d['ocultos']),'ironing_flow oculto?','ironing_flow' in d['ocultos'])"
-          python3 tools/test_overrides.py "$TOK" /tmp/cubo.stl
+          python3 tools/test_overrides.py "$TOK" /tmp/cubo.stl || { echo "=== log da API ==="; tail -60 /tmp/api.log; exit 1; }
 
       - name: Gravar o orca_schema.json no repositório (só se os testes passaram)
         run: |

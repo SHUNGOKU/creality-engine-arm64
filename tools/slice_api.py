@@ -626,6 +626,9 @@ def make_handler(engine, token):
                 return self._json(400, {"ok": False, "erro": "overrides com JSON inválido"})
             except ValueError as e:
                 return self._json(400, {"ok": False, "erro": str(e)})
+            except Exception as e:  # erro inesperado: responde com o motivo em vez de derrubar a conexao
+                import traceback
+                return self._json(500, {"ok": False, "erro": f"erro interno: {e}", "log": traceback.format_exc()[-3000:]})
             return self._json(200 if res["ok"] else 500, res)
 
     return H
