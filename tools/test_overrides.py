@@ -30,8 +30,15 @@ def call(method, path, body=None, ctype="application/json"):
 
 
 def slice_with(name, overrides):
-    q = urllib.parse.urlencode({"filename": MODEL.name, "overrides": json.dumps(overrides)})
-    res = json.loads(call("POST", f"/slice?{q}", MODEL.read_bytes(), "application/octet-stream"))
+    q = urllib.parse.urlencode({"filename": MODEL.name})
+    ov = json.dumps(overrides).encode()
+    req = urllib.request.Request(BASE + f"/slice?{q}", data=ov + MODEL.read_bytes(), method="POST",
+                                 headers={"X-Token": TOK, "X-Overrides-Length": str(len(ov))})
+    try:
+        with urllib.request.urlopen(req, timeout=600) as r:
+            res = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        res = json.loads(e.read())
     if not res.get("ok"):
         print(f"[{name}] FALHOU:", res.get("erro"), (res.get("log") or "")[-1500:])
         return None

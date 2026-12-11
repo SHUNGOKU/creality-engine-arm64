@@ -16,6 +16,8 @@ Rotas:
     GET  /gcode/<job>      baixa o G-code gerado
     GET  /schema?level=simples|avancado   todas as opcoes da tela do Orca (abas, paginas, grupos)
     POST /state?process&filament  corpo = {"overrides": {...}}  valores atuais + escondidas/cinza
+    Ajustes no fatiamento: ?overrides=<json> ou, sem limite de tamanho, cabecalho X-Overrides-Length: N
+    e os N primeiros bytes do corpo com o JSON (o modelo vem logo depois).
 Token: cabecalho "X-Token: <token>" ou parametro ?token=<token>.
 """
 import argparse, html, json, os, pathlib, re, secrets, select, shutil, signal, subprocess, sys, threading, time, uuid
@@ -590,6 +592,13 @@ def make_handler(engine, token):
                 return self._json(400, {"ok": False, "erro": f"arquivo vazio ou maior que {MAX_UPLOAD // 2**20} MB"})
             data = self.rfile.read(n)
             g = lambda k: (q.get(k) or [None])[0]
+            body_ov = None
+            try:  # ajustes no comeco do corpo (sem limite de tamanho da URL): X-Overrides-Length bytes de JSON
+                ovn = int(self.headers.get("X-Overrides-Length") or 0)
+            except ValueError:
+                ovn = 0
+            if 0 < ovn < len(data):
+                body_ov, data = data[:ovn].decode("utf-8"), data[ovn:]
             if u.path == "/prepare":
                 try:
                     ops = json.loads(g("ops") or "[]")
@@ -604,7 +613,8 @@ def make_handler(engine, token):
                 res.update(ok=True, url=f"/prepared/{res['job']}")
                 return self._json(200, res)
             try:
-                ov = json.loads(g("overrides")) if g("overrides") else {}
+                raw_ov = body_ov if body_ov is not None else g("overrides")
+                ov = json.loads(raw_ov) if raw_ov else {}
                 if not isinstance(ov, dict):
                     raise ValueError("overrides deve ser um objeto JSON")
                 args = (data, g("filename") or "modelo.stl", g("process"), g("filament"),
