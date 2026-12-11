@@ -14,6 +14,8 @@ Rotas:
     POST /slice?filename=peca.stl&process=...&filament=...&arrange=1&orient=0
                            corpo = bytes do arquivo (STL, 3MF, OBJ, STEP)
     GET  /gcode/<job>      baixa o G-code gerado
+    GET  /schema?level=simples|avancado   todas as opcoes da tela do Orca (abas, paginas, grupos)
+    POST /state?process&filament  corpo = {"overrides": {...}}  valores atuais + escondidas/cinza
 Token: cabecalho "X-Token: <token>" ou parametro ?token=<token>.
 """
 import argparse, html, json, os, pathlib, re, secrets, select, shutil, signal, subprocess, sys, threading, time, uuid
@@ -23,8 +25,9 @@ from urllib.parse import parse_qs, quote, urlparse
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from flatten_profile import index, resolve  # noqa: E402
 import settings_schema as schema  # noqa: E402
+import orca_options  # noqa: E402
 
-API_VERSION = 4
+API_VERSION = 5
 
 # Operacoes de preparo testadas no Orca 2.5.1 CLI (ARM64). Aplicadas na ordem pedida.
 PREP_OPS = {
@@ -131,6 +134,26 @@ class Engine:
         d = schema.describe(self._flat("process", process), self._flat("filament", filament), level)
         d.update(processo=process, filamento=filament)
         return d
+
+    def configs(self, process=None, filament=None):
+        process = process if process in self.processes else self.default("process")
+        filament = filament if filament in self.filaments else self.default("filament")
+        return process, filament, {"machine": self._flat("machine", MACHINE),
+                                   "process": self._flat("process", process),
+                                   "filament": self._flat("filament", filament)}
+
+    def state(self, process=None, filament=None, overrides=None):
+        process, filament, cfgs = self.configs(process, filament)
+        perfil = orca_options.merged(cfgs)
+        erros = {}
+        for key, value in (overrides or {}).items():
+            try:
+                orca_options.apply(cfgs, {key: value})
+            except ValueError as e:
+                erros[key] = str(e)
+        st = orca_options.state(cfgs)
+        st.update(processo=process, filamento=filament, perfil=perfil, erros=erros)
+        return st
 
     def _cleanup(self):
         jobs = sorted((p for p in self.workdir.iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime)
@@ -279,15 +302,18 @@ class Engine:
         model = jd / safe
         model.write_bytes(data)
         proc_cfg, fil_cfg = self._flat("process", process), self._flat("filament", filament)
+        mach_cfg = self._flat("machine", MACHINE)
+        cfgs = {"process": proc_cfg, "filament": fil_cfg, "machine": mach_cfg}
         applied = {}
         for key, value in (overrides or {}).items():
             field = schema.BY_KEY.get(key)
-            if field is None:
-                raise ValueError(f"parâmetro não permitido: {key}")
-            target = fil_cfg if field["target"] == "filament" else proc_cfg
-            target[key] = schema.to_profile_value(field, value, target.get(key))
-            applied[key] = target[key]
-        self._write(self._flat("machine", MACHINE), jd / "cfg" / "machine.json")
+            if field is not None:  # campos do modo Basico: limites proprios do app
+                target = fil_cfg if field["target"] == "filament" else proc_cfg
+                target[key] = schema.to_profile_value(field, value, target.get(key))
+                applied[key] = target[key]
+            else:  # qualquer outra opcao da tela do Orca (Simples/Avancado)
+                applied.update(orca_options.apply(cfgs, {key: value}))
+        self._write(mach_cfg, jd / "cfg" / "machine.json")
         self._write(proc_cfg, jd / "cfg" / "process.json")
         self._write(fil_cfg, jd / "cfg" / "filament.json")
         out = jd / "out"
@@ -500,6 +526,9 @@ def make_handler(engine, token):
             if m:
                 st = engine.job_status(m.group(1))
                 return self._json(200, st) if st else self._json(404, {"ok": False, "erro": "job desconhecido"})
+            if u.path == "/schema":
+                lvl = (q.get("level") or ["avancado"])[0]
+                return self._json(200, orca_options.schema(lvl))
             if u.path == "/settings":
                 g = lambda k: (q.get(k) or [None])[0]
                 return self._json(200, engine.settings(g("process"), g("filament"), g("level") or "basico"))
@@ -538,6 +567,17 @@ def make_handler(engine, token):
             m = re.fullmatch(r"/jobs/([\w\-]+)/cancel", u.path)
             if m:
                 return self._json(200, {"ok": engine.cancel_job(m.group(1))})
+            g = lambda k: (q.get(k) or [None])[0]
+            if u.path == "/state":
+                try:
+                    n = int(self.headers.get("Content-Length", "0") or 0)
+                    body = json.loads(self.rfile.read(n) or b"{}") if 0 < n < 4 * 2**20 else {}
+                    ov = body.get("overrides") or {}
+                    if not isinstance(ov, dict):
+                        raise ValueError("overrides deve ser um objeto JSON")
+                except (ValueError, json.JSONDecodeError) as e:
+                    return self._json(400, {"ok": False, "erro": f"corpo inválido: {e}"})
+                return self._json(200, engine.state(g("process"), g("filament"), ov))
             if u.path not in ("/slice", "/prepare", "/jobs/slice"):
                 return self._json(404, {"ok": False, "erro": "rota desconhecida"})
             try:
