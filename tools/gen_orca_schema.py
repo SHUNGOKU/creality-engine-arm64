@@ -105,9 +105,11 @@ def num(expr):
 def parse_defs(src):
     src = strip_comments(src)
     defs = {}
+    # todo "def = this->add(" fecha o bloco anterior, mesmo os montados em laco ("machine_max_speed_" + eixo)
+    bounds = [m.start() for m in re.finditer(r'def\s*=\s*this->add(?:_nullable)?\(', src)] + [len(src)]
     starts = [m for m in re.finditer(r'def\s*=\s*this->add(?:_nullable)?\(\s*"([^"]+)"\s*,\s*(co\w+)\s*\)', src)]
     for idx, m in enumerate(starts):
-        end = starts[idx + 1].start() if idx + 1 < len(starts) else len(src)
+        end = next(b for b in bounds if b > m.start())
         block = src[m.end():end]
         # para no fim da funcao (linha que comeca com '}' na coluna 0)
         cut = re.search(r'\n}\s*\n', block)
@@ -153,11 +155,23 @@ def parse_defs(src):
     # def->enum_values = def_top_fill_pattern->enum_values (copia de outra opcao)
     alias = {m.group(1): m.group(2) for m in re.finditer(r'(\w+)\s*=\s*def\s*=\s*this->add(?:_nullable)?\(\s*"([^"]+)"', src)}
     for idx, m in enumerate(starts):
-        end = starts[idx + 1].start() if idx + 1 < len(starts) else len(src)
+        end = next(b for b in bounds if b > m.start())
         for f, var in re.findall(r'def->(enum_values|enum_labels)\s*=\s*(\w+)->\1', src[m.end():end]):
             if var in alias and alias[var] in defs:
                 defs[m.group(1)][f] = list(defs[alias[var]][f])
     return defs
+
+
+def add_axis_limits(defs):
+    """Limites da maquina por eixo: no PrintConfig.cpp sao criados num laco sobre X, Y, Z e E."""
+    for axis in "xyze":
+        A = axis.upper()
+        for kind, label, tip, unit in (("speed", "Maximum speed", "Maximum speed of the %s axis", "mm/s"),
+                                       ("acceleration", "Maximum acceleration", "Maximum acceleration of the %s axis", "mm/s²"),
+                                       ("jerk", "Maximum jerk", "Maximum jerk of the %s axis", "mm/s")):
+            defs[f"machine_max_{kind}_{axis}"] = {
+                "tipo": "float", "vetor": True, "nullable": False, "modo": "simples", "enum_values": [], "enum_labels": [],
+                "label": f"{label} {A}", "tooltip": tip % A, "sidetext": unit, "min": 0.0}
 
 
 def add_filament_overrides(defs, src):
@@ -203,17 +217,45 @@ LINE = re.compile(r'Line\s+\w+\s*=\s*\{\s*L\("([^"]+)"\)|\bline\s*=\s*\{\s*L\("(
 MARK = re.compile(r'@@CALL:(\w+)@@')
 
 
-def walk(body, defs, pages, expand):
+def expand_loops(body):
+    """Abre os lacos do Tab.cpp que montam chaves (ex.: "machine_max_acceleration_" + axis) no lugar certo."""
+    lists = {}
+    for m in re.finditer(r'(?:const\s+)?std::vector<std::string>\s+(\w+)\s*\{(.*?)\};', body, re.S):
+        lists[m.group(1)] = STR.findall(m.group(2))
+    body = re.sub(r'(?:const\s+)?std::vector<std::string>\s+\w+\s*\{.*?\};', '', body, flags=re.S)
+
+    def loop(m):
+        var, name, inner = m.group(1), m.group(2), m.group(3)
+        items = lists.get(name)
+        if items is None:
+            return m.group(0)
+        out = []
+        for it in items:
+            out.append(re.sub(r'"([a-z0-9_]*)"\s*\+\s*' + var + r'\b', lambda mm: f'"{mm.group(1)}{it}"', inner)
+                       .replace(f', {var},', f', "{it}",').replace(f'({var})', f'("{it}")'))
+        return "\n".join(out)
+    body = re.sub(r'for\s*\(\s*const\s+std::string\s*&\s*(\w+)\s*:\s*(\w+)\s*\)\s*\{(.*?)\}', loop, body, flags=re.S)
+    # for (const std::string opt_key : { "a", "b" }) append_xxx_option(...): cada item vira uma linha da tela
+    return re.sub(r'for\s*\(\s*(?:const\s+)?(?:std::string|auto|const char\s*\*)\s*&?\s*\w+\s*:\s*\{(.*?)\}\s*\)',
+                  lambda m: " ".join(f'append_single_option_line("{k}");' for k in STR.findall(m.group(1))), body, flags=re.S)
+
+
+def walk(body, defs, pages, expand, continue_last=False):
     """Percorre o corpo de uma funcao de montagem de tela, na ordem, juntando chaves conhecidas."""
-    page = pages[-1] if pages else None
+    body = expand_loops(body)
+    page = pages[-1] if pages and continue_last else None
     group = page["grupos"][-1] if page and page["grupos"] else None
     line_label = None
     tokens = re.finditer(r'add_options_page\(\s*L\("[^"]+"\)|new_optgroup\(\s*L\("[^"]+"\)|'
                          r'Line\s+\w+\s*=\s*\{\s*L\("[^"]+"\)|\bline\s*=\s*\{\s*L\("[^"]+"\)|'
-                         r'append_line\(|@@CALL:\w+@@|"[a-z0-9_]+"', body)
+                         r'append_line\(|@@CALL:\w+@@|'
+                         r'(?:append_single_option_line|get_option|append_\w+_option)\(\s*"[a-z0-9_]+"|'
+                         r'(?:append_option_line|create_line_with_widget)\(\s*[\w.()]+\s*,\s*"[a-z0-9_]+"', body)
     for t in tokens:
         s = t.group(0)
         if s.startswith('add_options_page'):
+            if page is None and pages is None:
+                pass
             page = {"titulo": PAGE.match(s).group(1), "grupos": []}
             pages.append(page); group = None; line_label = None
         elif s.startswith('new_optgroup'):
@@ -225,10 +267,10 @@ def walk(body, defs, pages, expand):
             line_label = None
         elif s.startswith('@@CALL'):
             name = MARK.match(s).group(1)
-            walk(expand[name], defs, pages, expand)
+            walk(expand[name], defs, pages, expand, continue_last=True)
             page = pages[-1]; group = page["grupos"][-1] if page["grupos"] else None
         else:
-            key = s.strip('"')
+            key = STR.findall(s)[-1]
             if key in defs and group is not None and not any(key == c["chave"] for c in group["campos"]):
                 if any(key == c["chave"] for p in pages for g in p["grupos"] for c in g["campos"]):
                     continue
@@ -262,9 +304,9 @@ def build_tabs(tab_src, defs, publish_src):
     kin = func_body(src, "PageShp TabPrinter::build_kinematics_page()")
     unreg = func_body(src, "void TabPrinter::build_unregular_pages(bool from_initial_build)")
     unreg = re.sub(r'for \(const PublishablePrinterOption& opt : publishable_printer_retraction_options\(\)\)[^;]*;',
-                   " ".join(f'"{k}"' for k in retr_keys), unreg)
+                   " ".join(f'append_single_option_line("{k}");' for k in retr_keys), unreg)
     unreg = re.sub(r'for \(const PublishablePrinterOption& opt : publishable_printer_z_hop_options\(\)\)[^;]*;',
-                   " ".join(f'"{k}"' for k in zhop_keys), unreg)
+                   " ".join(f'append_single_option_line("{k}");' for k in zhop_keys), unreg)
     printer = []
     walk(fff, defs, printer, {})
     notes = [p for p in printer if p["titulo"] == "Notes"]
@@ -335,10 +377,24 @@ def to_profile_raw(o, raw):
     if not o.get("vetor") and o["tipo"] != "point":
         return raw
     if o["tipo"] == "string":
-        if raw.startswith('"'):
-            parts = re.findall(r'"((?:[^"\\]|\\.)*)"', raw)
-            return [x.replace('\\"', '"').replace("\\n", "\n") for x in parts]
-        return [raw] if ";" not in raw else raw.split(";")
+        # lista de textos: itens separados por ';', cada um com ou sem aspas ("a\nb";c)
+        if raw == "":
+            return []
+        items, cur, quoted, i = [], "", False, 0
+        esc = {"n": "\n", '"': '"', "\\": "\\"}
+        while i < len(raw):
+            ch = raw[i]
+            if ch == "\\" and i + 1 < len(raw):
+                cur += esc.get(raw[i + 1], ch + raw[i + 1]); i += 2; continue
+            if ch == '"':
+                quoted = not quoted
+            elif ch == ";" and not quoted:
+                items.append(cur); cur = ""
+            else:
+                cur += ch
+            i += 1
+        items.append(cur)
+        return items
     return [x for x in raw.split(",")] if raw != "" else []
 
 
@@ -348,6 +404,7 @@ def main():
     block = read_config_block(sys.argv[sys.argv.index("--defaults") + 1]) if "--defaults" in sys.argv else {}
     pc = (root / "src/libslic3r/PrintConfig.cpp").read_text(encoding="utf-8")
     defs = parse_defs(pc)
+    add_axis_limits(defs)
     add_filament_overrides(defs, pc)
     pub = ""
     for f in ("PublishSettings.hpp", "PublishSettings.cpp"):

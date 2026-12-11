@@ -197,7 +197,8 @@ def apply(cfgs, overrides):
         target = cfgs[opt["alvo"]]
         current = target.get(key, opt.get("padrao"))
         if current is not None and to_app(opt, current) == value:
-            target[key] = current  # mesmo valor do perfil: grava como esta (sem reformatar)
+            if key in target:
+                target[key] = current  # mesmo valor do perfil: grava como esta (sem reformatar)
         else:
             target[key] = to_profile(key, value, current)
         applied[key] = target[key]

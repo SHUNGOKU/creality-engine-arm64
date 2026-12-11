@@ -2006,9 +2006,6 @@
          "chave": "thumbnails"
         },
         {
-         "chave": "thumbnails_format"
-        },
-        {
          "chave": "use_relative_e_distances"
         },
         {
@@ -2151,8 +2148,37 @@
        ]
       },
       {
+       "titulo": "Limitação de velocidade",
+       "campos": [
+        {
+         "chave": "machine_max_speed_x"
+        },
+        {
+         "chave": "machine_max_speed_y"
+        },
+        {
+         "chave": "machine_max_speed_z"
+        },
+        {
+         "chave": "machine_max_speed_e"
+        }
+       ]
+      },
+      {
        "titulo": "Limitação de aceleração",
        "campos": [
+        {
+         "chave": "machine_max_acceleration_x"
+        },
+        {
+         "chave": "machine_max_acceleration_y"
+        },
+        {
+         "chave": "machine_max_acceleration_z"
+        },
+        {
+         "chave": "machine_max_acceleration_e"
+        },
         {
          "chave": "machine_max_acceleration_extruding"
         },
@@ -2171,7 +2197,16 @@
          "chave": "machine_max_junction_deviation"
         },
         {
-         "chave": "gcode_flavor"
+         "chave": "machine_max_jerk_x"
+        },
+        {
+         "chave": "machine_max_jerk_y"
+        },
+        {
+         "chave": "machine_max_jerk_z"
+        },
+        {
+         "chave": "machine_max_jerk_e"
         }
        ]
       }
@@ -2288,9 +2323,6 @@
          "chave": "single_extruder_multi_material"
         },
         {
-         "chave": "nozzle_diameter"
-        },
-        {
          "chave": "manual_filament_change"
         },
         {
@@ -2389,15 +2421,6 @@
         },
         {
          "chave": "imex_viz_theme"
-        },
-        {
-         "chave": "imex_mode_names"
-        },
-        {
-         "chave": "imex_mode_active_tools"
-        },
-        {
-         "chave": "imex_mode_gcodes"
         }
        ]
       }
@@ -2409,6 +2432,9 @@
       {
        "titulo": "Informações básicas",
        "campos": [
+        {
+         "chave": "nozzle_diameter"
+        },
         {
          "chave": "nozzle_type"
         },
@@ -8210,35 +8236,6 @@
    "rotulo": "Miniaturas de G-code",
    "ajuda": "Tamanhos das imagens a serem armazenados em arquivos .gcode e .sl1 / .sl1s, no seguinte formato: \"XxY, XxY, …\""
   },
-  "thumbnails_format": {
-   "alvo": "machine",
-   "tipo": "enum",
-   "modo": "avancado",
-   "rotulo": "Formato das miniaturas de G-code",
-   "ajuda": "Formato das miniaturas de G-code: PNG para a melhor qualidade, JPG para o menor tamanho, QOI para firmwares de pouca memória.",
-   "opcoes": [
-    {
-     "valor": "PNG",
-     "rotulo": "PNG"
-    },
-    {
-     "valor": "JPG",
-     "rotulo": "JPG"
-    },
-    {
-     "valor": "QOI",
-     "rotulo": "QOI"
-    },
-    {
-     "valor": "BTT_TFT",
-     "rotulo": "BTT TT"
-    },
-    {
-     "valor": "COLPIC",
-     "rotulo": "ColPic"
-    }
-   ]
-  },
   "use_relative_e_distances": {
    "alvo": "machine",
    "tipo": "bool",
@@ -8587,6 +8584,86 @@
    "min": 0.0,
    "max": 1.0
   },
+  "machine_max_speed_x": {
+   "alvo": "machine",
+   "tipo": "float",
+   "modo": "simples",
+   "rotulo": "Velocidade máxima X",
+   "ajuda": "Velocidade máxima do eixo X",
+   "unidade": "mm/s",
+   "min": 0.0,
+   "vetor": true
+  },
+  "machine_max_speed_y": {
+   "alvo": "machine",
+   "tipo": "float",
+   "modo": "simples",
+   "rotulo": "Velocidade máxima Y",
+   "ajuda": "Velocidade máxima do eixo Y",
+   "unidade": "mm/s",
+   "min": 0.0,
+   "vetor": true
+  },
+  "machine_max_speed_z": {
+   "alvo": "machine",
+   "tipo": "float",
+   "modo": "simples",
+   "rotulo": "Velocidade máxima Z",
+   "ajuda": "Velocidade máxima do eixo Z",
+   "unidade": "mm/s",
+   "min": 0.0,
+   "vetor": true
+  },
+  "machine_max_speed_e": {
+   "alvo": "machine",
+   "tipo": "float",
+   "modo": "simples",
+   "rotulo": "Velocidade máxima E",
+   "ajuda": "Velocidade máxima do eixo E",
+   "unidade": "mm/s",
+   "min": 0.0,
+   "vetor": true
+  },
+  "machine_max_acceleration_x": {
+   "alvo": "machine",
+   "tipo": "float",
+   "modo": "simples",
+   "rotulo": "Aceleração máxima em X",
+   "ajuda": "Aceleração máxima do Eixo X",
+   "unidade": "mm/s²",
+   "min": 0.0,
+   "vetor": true
+  },
+  "machine_max_acceleration_y": {
+   "alvo": "machine",
+   "tipo": "float",
+   "modo": "simples",
+   "rotulo": "Aceleração máxima em Y",
+   "ajuda": "Aceleração máxima do Eixo Y",
+   "unidade": "mm/s²",
+   "min": 0.0,
+   "vetor": true
+  },
+  "machine_max_acceleration_z": {
+   "alvo": "machine",
+   "tipo": "float",
+   "modo": "simples",
+   "rotulo": "Aceleração máxima em Z",
+   "ajuda": "Aceleração máxima do eixo Z",
+   "unidade": "mm/s²",
+   "min": 0.0,
+   "vetor": true
+  },
+  "machine_max_acceleration_e": {
+   "alvo": "machine",
+   "tipo": "float",
+   "modo": "simples",
+   "rotulo": "Aceleração máxima em E",
+   "ajuda": "Aceleração máxima do eixo E",
+   "unidade": "mm/s²",
+   "min": 0.0,
+   "vetor": true
+  },
   "machine_max_acceleration_extruding": {
    "alvo": "machine",
    "tipo": "float",
@@ -8626,6 +8703,46 @@
    "unidade": "mm",
    "min": 0.0,
    "max": 0.3,
+   "vetor": true
+  },
+  "machine_max_jerk_x": {
+   "alvo": "machine",
+   "tipo": "float",
+   "modo": "simples",
+   "rotulo": "Jerk máximo em X",
+   "ajuda": "Jerk máximo do Eixo X",
+   "unidade": "mm/s",
+   "min": 0.0,
+   "vetor": true
+  },
+  "machine_max_jerk_y": {
+   "alvo": "machine",
+   "tipo": "float",
+   "modo": "simples",
+   "rotulo": "Jerk máximo em Y",
+   "ajuda": "Jerk máximo do Eixo Y",
+   "unidade": "mm/s",
+   "min": 0.0,
+   "vetor": true
+  },
+  "machine_max_jerk_z": {
+   "alvo": "machine",
+   "tipo": "float",
+   "modo": "simples",
+   "rotulo": "Jerk máximo em Z",
+   "ajuda": "Jerk máximo do eixo Z",
+   "unidade": "mm/s",
+   "min": 0.0,
+   "vetor": true
+  },
+  "machine_max_jerk_e": {
+   "alvo": "machine",
+   "tipo": "float",
+   "modo": "simples",
+   "rotulo": "Jerk máximo em E",
+   "ajuda": "Jerk máximo do eixo E",
+   "unidade": "mm/s",
+   "min": 0.0,
    "vetor": true
   },
   "file_start_gcode": {
@@ -8728,16 +8845,6 @@
    "modo": "avancado",
    "rotulo": "Multimaterial com Extrusora Única",
    "ajuda": "Usar um único bico para imprimir múltiplos filamentos."
-  },
-  "nozzle_diameter": {
-   "alvo": "machine",
-   "tipo": "float",
-   "modo": "avancado",
-   "rotulo": "Diâmetro do bico",
-   "ajuda": "O diâmetro do bico.",
-   "unidade": "mm",
-   "max": 100.0,
-   "vetor": true
   },
   "manual_filament_change": {
    "alvo": "machine",
@@ -8994,28 +9101,14 @@
     }
    ]
   },
-  "imex_mode_names": {
+  "nozzle_diameter": {
    "alvo": "machine",
-   "tipo": "string",
+   "tipo": "float",
    "modo": "avancado",
-   "rotulo": "Nomes dos modos IDEX/IQEX",
-   "ajuda": "Nomes de exibição de cada modo de impressão paralela IDEX/IQEX definido pelo usuário.",
-   "vetor": true
-  },
-  "imex_mode_active_tools": {
-   "alvo": "machine",
-   "tipo": "string",
-   "modo": "avancado",
-   "rotulo": "Ferramentas ativas dos modos IDEX/IQEX",
-   "ajuda": "Atribuições de função das ferramentas para cada modo. Formato: \"idx:P,idx:C,idx:M\", onde P=Primary (Principal), C=Copy (Cópia), M=Mirror (Espelho) (ex.: \"0:P,1:C,2:M,3:M\"). Gerenciado pelo editor de Modos IDEX/IQEX na predefinição de impressora.",
-   "vetor": true
-  },
-  "imex_mode_gcodes": {
-   "alvo": "machine",
-   "tipo": "string",
-   "modo": "avancado",
-   "rotulo": "G-codes dos modos IDEX/IQEX",
-   "ajuda": "G-code ou chamada de macro a ser inserido no início da impressão para cada modo.",
+   "rotulo": "Diâmetro do bico",
+   "ajuda": "O diâmetro do bico.",
+   "unidade": "mm",
+   "max": 100.0,
    "vetor": true
   },
   "nozzle_type": {
