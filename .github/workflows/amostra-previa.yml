@@ -1,0 +1,39 @@
+name: G-code de amostra para testar a prévia (ARM64)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  amostra:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Orca 2.5.1 ARM64 + bibliotecas
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libopengl0 libgl1 libegl1 libglx-mesa0 libgl1-mesa-dri libgtk-3-0t64 libwebkit2gtk-4.1-0 xvfb xauth > /dev/null
+          wget -q https://github.com/OrcaSlicer/OrcaSlicer/releases/download/v2.5.1/OrcaSlicer_Linux_AppImage_Ubuntu2404_aarch64_V2.5.1.AppImage -O orca.AppImage
+          chmod +x orca.AppImage && ./orca.AppImage --appimage-extract > /dev/null
+          mkdir -p res && tar -xzf profiles/orca-2.5.1-creality-profiles.tar.gz -C res
+      - name: Fatiar a peça de teste pela API (suporte, saia, passar a ferro)
+        run: |
+          python3 tools/make_preview_model.py /tmp/previa.stl
+          python3 tools/slice_api.py --engine "$PWD/squashfs-root/AppRun" --resources res --workdir /tmp/jobs --export-dir "" --token-file /tmp/tok --port 8765 > /tmp/api.log 2>&1 &
+          for i in $(seq 1 20); do curl -sf localhost:8765/health > /dev/null && break; sleep 1; done
+          TOK=$(cat /tmp/tok)
+          OV='{"enable_support":true,"support_type":"tree(auto)","ironing_type":"top","skirt_loops":1,"sparse_infill_density":"15"}'
+          curl -s -H "X-Token: $TOK" -H "X-Overrides-Length: ${#OV}" --data-binary @<(printf '%s' "$OV"; cat /tmp/previa.stl) \
+            "localhost:8765/slice?filename=previa.stl" > /tmp/res.json
+          python3 -c "import json;d=json.load(open('/tmp/res.json'));print({k:d.get(k) for k in ('ok','erro','estatisticas','temperaturas')})"
+          URL=$(python3 -c "import json;print(json.load(open('/tmp/res.json'))['gcode_url'])")
+          mkdir -p amostras && curl -s -H "X-Token: $TOK" "localhost:8765$URL" -o amostras/previa.gcode
+          ls -la amostras; grep -c '^;TYPE:' amostras/previa.gcode; grep '^;TYPE:' amostras/previa.gcode | sort | uniq -c
+      - name: Gravar a amostra no repositório
+        run: |
+          git config user.name "Claude"; git config user.email "noreply@anthropic.com"
+          git add amostras/previa.gcode tools/make_preview_model.py
+          git diff --cached --quiet || { git commit -qm "Amostra de G-code (Orca 2.5.1, V3 SE) para testar a prévia"; git push -q; }
