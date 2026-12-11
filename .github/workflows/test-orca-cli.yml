@@ -58,6 +58,16 @@ jobs:
           curl -s -H "X-Token: $TOK" -o /tmp/prep.stl "localhost:8765$U" && python3 tools/stl_info.py /tmp/prep.stl
           OV=$(python3 -c "import json,urllib.parse;print(urllib.parse.quote(json.dumps({'enable_support':True,'support_type':'tree(auto)','support_style':'organic','sparse_infill_density':20})))")
           curl -s -H "X-Token: $TOK" --data-binary @/tmp/prep.stl "localhost:8765/slice?filename=prep.stl&overrides=$OV" | python3 -m json.tool | head -40
+          echo "=== fatiamento em segundo plano com progresso (--pipe) ==="
+          J=$(curl -s -H "X-Token: $TOK" --data-binary @/tmp/prep.stl "localhost:8765/jobs/slice?filename=prep.stl&overrides=$OV" | python3 -c "import json,sys;print(json.load(sys.stdin)['job'])")
+          for i in $(seq 1 120); do S=$(curl -s -H "X-Token: $TOK" localhost:8765/jobs/$J); echo "$S" | python3 -c "import json,sys;d=json.load(sys.stdin);print(d['estado'],d['progresso'],d['mensagem'])"; echo "$S" | grep -qE '"estado": "(pronto|erro|cancelado)"' && break; sleep 0.3; done
+          echo "$S" | python3 -c "import json,sys;d=json.load(sys.stdin);r=d.get('resultado') or {};print(r.get('estatisticas'), r.get('temperaturas'), r.get('slicer'))"
+          echo "=== cancelar no meio ==="
+          python3 tools/make_cube.py /tmp/grande.stl 180
+          J=$(curl -s -H "X-Token: $TOK" --data-binary @/tmp/grande.stl "localhost:8765/jobs/slice?filename=grande.stl" | python3 -c "import json,sys;print(json.load(sys.stdin)['job'])")
+          sleep 3; curl -s -X POST -H "X-Token: $TOK" localhost:8765/jobs/$J/cancel; echo; sleep 2
+          curl -s -H "X-Token: $TOK" localhost:8765/jobs/$J | python3 -c "import json,sys;d=json.load(sys.stdin);print(d['estado'],d['progresso'],d['mensagem'])"
+          ps aux | grep -c "[A]ppRun" || true
           tail -20 /tmp/api.log
 
       - uses: actions/upload-artifact@v4

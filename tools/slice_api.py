@@ -16,7 +16,7 @@ Rotas:
     GET  /gcode/<job>      baixa o G-code gerado
 Token: cabecalho "X-Token: <token>" ou parametro ?token=<token>.
 """
-import argparse, html, json, os, pathlib, re, secrets, shutil, subprocess, sys, threading, time, uuid
+import argparse, html, json, os, pathlib, re, secrets, select, shutil, signal, subprocess, sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlparse
 
@@ -24,7 +24,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from flatten_profile import index, resolve  # noqa: E402
 import settings_schema as schema  # noqa: E402
 
-API_VERSION = 3
+API_VERSION = 4
 
 # Operacoes de preparo testadas no Orca 2.5.1 CLI (ARM64). Aplicadas na ordem pedida.
 PREP_OPS = {
@@ -79,6 +79,8 @@ class Engine:
         self.workdir.mkdir(parents=True, exist_ok=True)
         self.export_dir = pathlib.Path(export_dir).expanduser() if export_dir else None
         self.lock = threading.Lock()
+        self.jobs = {}
+        self.jobs_lock = threading.Lock()
         self.processes = self._compatible("process")
         self.filaments = self._compatible("filament")
         if not self.exe.exists():
@@ -136,6 +138,128 @@ class Engine:
             shutil.rmtree(p, ignore_errors=True)
 
     def slice(self, data, filename, process=None, filament=None, arrange=None, orient=0, overrides=None):
+        """Fatiamento sincrono (rota /slice, mantida por compatibilidade)."""
+        meta = self._setup_slice(data, filename, process, filament, arrange, orient, overrides)
+        with self.lock:  # um fatiamento por vez
+            t0 = time.time()
+            try:
+                r = subprocess.run(meta["cmd"], capture_output=True, text=True, timeout=900)
+                rc, log = r.returncode, r.stdout + r.stderr
+            except subprocess.TimeoutExpired as e:
+                rc, log = -1, f"tempo esgotado (15 min)\n{e.stdout or ''}{e.stderr or ''}"
+            secs = round(time.time() - t0, 1)
+        return self._finish_slice(meta, rc, log, secs)
+
+    # ---------------- fatiamento em segundo plano, com progresso real do Orca (--pipe) ----------------
+    def start_job(self, data, filename, process=None, filament=None, arrange=None, orient=0, overrides=None):
+        meta = self._setup_slice(data, filename, process, filament, arrange, orient, overrides)
+        job = meta["job"]
+        st = {"estado": "na_fila", "progresso": 0, "mensagem": "Na fila", "proc": None, "cancelado": False, "resultado": None}
+        with self.jobs_lock:
+            self.jobs[job] = st
+            # guarda so os ultimos 20 estados
+            for old in list(self.jobs)[:-20]:
+                if self.jobs[old]["estado"] in ("pronto", "erro", "cancelado"):
+                    del self.jobs[old]
+        threading.Thread(target=self._run_job, args=(meta, st), daemon=True).start()
+        return job
+
+    def _run_job(self, meta, st):
+        jd = meta["jd"]
+        fifo = jd / "progresso.pipe"
+        fd = None
+        try:
+            os.mkfifo(fifo)
+            fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)  # RDWR: nunca da EOF enquanto o Orca abre e fecha
+        except OSError:
+            fd = None
+        cmd = list(meta["cmd"])
+        if fd is not None:
+            cmd[-1:-1] = ["--pipe", str(fifo)]
+        with self.lock:
+            if st["cancelado"]:
+                st.update(estado="cancelado", mensagem="Cancelado")
+                return
+            st.update(estado="fatiando", mensagem="Iniciando o motor")
+            t0 = time.time()
+            logf = open(jd / "log.txt", "w")
+            try:
+                proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
+            except OSError as e:
+                logf.close()
+                st.update(estado="erro", mensagem=f"nao consegui iniciar o motor: {e}")
+                return
+            st["proc"] = proc
+            buf = b""
+            while proc.poll() is None:
+                if time.time() - t0 > 900:
+                    self._kill(proc)
+                    break
+                if fd is not None:
+                    r, _, _ = select.select([fd], [], [], 0.25)
+                    if r:
+                        try:
+                            buf += os.read(fd, 65536)
+                        except BlockingIOError:
+                            pass
+                        *lines, buf = buf.split(b"\n")
+                        for line in lines:
+                            self._progress(st, line)
+                else:
+                    time.sleep(0.25)
+            rc = proc.returncode if proc.returncode is not None else -1
+            secs = round(time.time() - t0, 1)
+            logf.close()
+        if fd is not None:
+            os.close(fd)
+        log = (jd / "log.txt").read_text(errors="ignore")
+        if st["cancelado"]:
+            st.update(estado="cancelado", mensagem="Cancelado", proc=None)
+            return
+        res = self._finish_slice(meta, rc, log, secs)
+        st.update(estado="pronto" if res["ok"] else "erro", progresso=100 if res["ok"] else st["progresso"],
+                  mensagem="Pronto" if res["ok"] else res.get("erro", "falha"), resultado=res, proc=None)
+
+    @staticmethod
+    def _progress(st, line):
+        try:
+            j = json.loads(line.decode(errors="ignore"))
+        except ValueError:
+            return
+        pct = j.get("total_percent", j.get("plate_percent"))
+        if isinstance(pct, (int, float)) and pct >= 0:
+            st["progresso"] = max(st["progresso"], min(int(pct), 99))
+        msg = j.get("message") or j.get("warning")
+        if msg:
+            st["mensagem"] = str(msg)[:120]
+
+    @staticmethod
+    def _kill(proc):
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)  # mata o xvfb-run e o Orca juntos
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    def job_status(self, job):
+        st = self.jobs.get(job)
+        if st is None:
+            return None
+        out = {k: v for k, v in st.items() if k not in ("proc", "resultado", "cancelado")}
+        out["job"] = job
+        if st["resultado"] is not None:
+            out["resultado"] = st["resultado"]
+        return out
+
+    def cancel_job(self, job):
+        st = self.jobs.get(job)
+        if st is None:
+            return False
+        st["cancelado"] = True
+        if st.get("proc") is not None:
+            self._kill(st["proc"])
+        return True
+
+    def _setup_slice(self, data, filename, process, filament, arrange, orient, overrides):
         ext = pathlib.Path(filename).suffix.lower()
         if ext not in ALLOWED_EXT:
             raise ValueError(f"formato nao suportado: {ext or '(sem extensao)'}; use {', '.join(sorted(ALLOWED_EXT))}")
@@ -175,18 +299,17 @@ class Engine:
                "--outputdir", str(out), str(model)]
         if shutil.which("xvfb-run"):
             cmd = ["xvfb-run", "-a"] + cmd
+        return {"job": job, "jd": jd, "out": out, "cmd": cmd, "safe": safe, "process": process, "filament": filament,
+                "applied": applied, "temps": {"bico": schema.read_value(schema.BY_KEY["nozzle_temperature"], fil_cfg),
+                                              "mesa": schema.read_value(schema.BY_KEY["hot_plate_temp"], fil_cfg)}}
 
-        with self.lock:  # um fatiamento por vez
-            t0 = time.time()
-            try:
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
-                rc, log = r.returncode, r.stdout + r.stderr
-            except subprocess.TimeoutExpired as e:
-                rc, log = -1, f"tempo esgotado (15 min)\n{e.stdout or ''}{e.stderr or ''}"
-            secs = round(time.time() - t0, 1)
+    def _finish_slice(self, meta, rc, log, secs):
+        job, jd, out, safe = meta["job"], meta["jd"], meta["out"], meta["safe"]
+        process, filament, applied = meta["process"], meta["filament"], meta["applied"]
         (jd / "log.txt").write_text(log)
 
-        result = {"ok": False, "job": job, "segundos": secs, "codigo_saida": rc,
+        result = {"ok": False, "job": job, "segundos": secs, "codigo_saida": rc, "temperaturas": meta["temps"],
+                  "slicer": "OrcaSlicer 2.5.1",
                   "maquina": MACHINE, "processo": process, "filamento": filament, "ajustes": applied}
         rj = out / "result.json"
         if rj.exists():
@@ -373,6 +496,10 @@ def make_handler(engine, token):
                                         "filamentos": engine.filaments,
                                         "padrao": {"processo": engine.default("process"),
                                                    "filamento": engine.default("filament")}})
+            m = re.fullmatch(r"/jobs/([\w\-]+)", u.path)
+            if m:
+                st = engine.job_status(m.group(1))
+                return self._json(200, st) if st else self._json(404, {"ok": False, "erro": "job desconhecido"})
             if u.path == "/settings":
                 g = lambda k: (q.get(k) or [None])[0]
                 return self._json(200, engine.settings(g("process"), g("filament"), g("level") or "basico"))
@@ -408,7 +535,10 @@ def make_handler(engine, token):
             q = parse_qs(u.query)
             if not self._authed(q):
                 return self._json(401, {"ok": False, "erro": "token invalido"})
-            if u.path not in ("/slice", "/prepare"):
+            m = re.fullmatch(r"/jobs/([\w\-]+)/cancel", u.path)
+            if m:
+                return self._json(200, {"ok": engine.cancel_job(m.group(1))})
+            if u.path not in ("/slice", "/prepare", "/jobs/slice"):
                 return self._json(404, {"ok": False, "erro": "rota desconhecida"})
             try:
                 n = int(self.headers.get("Content-Length", "0"))
@@ -435,8 +565,11 @@ def make_handler(engine, token):
                 ov = json.loads(g("overrides")) if g("overrides") else {}
                 if not isinstance(ov, dict):
                     raise ValueError("overrides deve ser um objeto JSON")
-                res = engine.slice(data, g("filename") or "modelo.stl", g("process"), g("filament"),
-                                   None if g("arrange") is None else int(g("arrange")), int(g("orient") or 0), ov)
+                args = (data, g("filename") or "modelo.stl", g("process"), g("filament"),
+                        None if g("arrange") is None else int(g("arrange")), int(g("orient") or 0), ov)
+                if u.path == "/jobs/slice":
+                    return self._json(200, {"ok": True, "job": engine.start_job(*args)})
+                res = engine.slice(*args)
             except json.JSONDecodeError:
                 return self._json(400, {"ok": False, "erro": "overrides com JSON inválido"})
             except ValueError as e:
