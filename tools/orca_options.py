@@ -42,7 +42,8 @@ def schema(nivel="avancado"):
             if grupos:
                 paginas.append({"titulo": p["titulo"], "grupos": grupos})
         abas.append({"id": aba["id"], "titulo": aba["titulo"], "paginas": paginas})
-    return {"nivel": nivel, "abas": abas, "opcoes": used}
+    extras = {k: v for k, v in d["opcoes"].items() if v.get("fora_das_abas")}  # ex.: tipo de placa
+    return {"nivel": nivel, "abas": abas, "opcoes": used, "extras": extras}
 
 
 # ---------------------------------------------------------------- leitura de valores

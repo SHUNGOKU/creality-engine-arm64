@@ -472,6 +472,14 @@ def main():
             o["padrao"] = to_profile_raw(o, block[key])
         opcoes[key] = o
 
+    # Tipo de mesa: no Orca fica na barra da placa, fora das abas de configuracao; o app mostra no cartao da impressora
+    d = defs.get("curr_bed_type")
+    if d:
+        labels = d["enum_labels"] or d["enum_values"]
+        opcoes["curr_bed_type"] = {"alvo": "process", "tipo": "enum", "modo": "simples", "rotulo": t(d.get("label", "Bed type")),
+                                   "ajuda": t(d.get("tooltip", "")), "fora_das_abas": True,
+                                   "opcoes": [{"valor": v, "rotulo": t(labels[i])} for i, v in enumerate(d["enum_values"])],
+                                   **({"padrao": block["curr_bed_type"]} if "curr_bed_type" in block else {})}
     if "filament_type" in opcoes:
         opcoes["filament_type"]["sugestoes"] = [{"valor": x, "rotulo": x} for x in
             ("PLA", "PETG", "ABS", "ASA", "TPU", "PA", "PC", "PLA-CF", "PETG-CF", "PVA", "HIPS")]

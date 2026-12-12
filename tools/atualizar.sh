@@ -5,7 +5,7 @@
 set -e
 REF="${1:?informe o commit}"
 BASE="https://raw.githubusercontent.com/SHUNGOKU/creality-engine-arm64/$REF/tools"
-FILES="slice_api.py settings_schema.py orca_options.py orca_schema.json flatten_profile.py quickslice.py make_cube.py stl_info.py atualizar.sh"
+FILES="slice_api.py settings_schema.py orca_options.py orca_schema.json orca_msgs.json flatten_profile.py quickslice.py make_cube.py stl_info.py atualizar.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 echo "[atualizar] versao $REF"

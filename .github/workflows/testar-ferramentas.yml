@@ -1,0 +1,24 @@
+name: Testar escala por eixo, espelhar, avisos e tipo de placa (ARM64)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ferramentas:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Orca 2.5.1 ARM64 + bibliotecas
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libopengl0 libgl1 libegl1 libglx-mesa0 libgl1-mesa-dri libgtk-3-0t64 libwebkit2gtk-4.1-0 xvfb xauth > /dev/null
+          wget -q https://github.com/OrcaSlicer/OrcaSlicer/releases/download/v2.5.1/OrcaSlicer_Linux_AppImage_Ubuntu2404_aarch64_V2.5.1.AppImage -O orca.AppImage
+          chmod +x orca.AppImage && ./orca.AppImage --appimage-extract > /dev/null
+          mkdir -p res && tar -xzf profiles/orca-2.5.1-creality-profiles.tar.gz -C res
+      - name: Testes pela API
+        run: |
+          mkdir -p /tmp/m && python3 tools/make_broken_models.py /tmp/m && python3 tools/make_preview_model.py /tmp/m/previa.stl
+          python3 tools/slice_api.py --engine "$PWD/squashfs-root/AppRun" --resources res --workdir /tmp/jobs --export-dir "" --token-file /tmp/tok --port 8765 > /tmp/api.log 2>&1 &
+          for i in $(seq 1 20); do curl -sf localhost:8765/health > /dev/null && break; sleep 1; done
+          python3 tools/test_ferramentas.py "$(cat /tmp/tok)" /tmp/m "$PWD/squashfs-root/AppRun" || { tail -40 /tmp/api.log; exit 1; }

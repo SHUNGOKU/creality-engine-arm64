@@ -10456,6 +10456,41 @@
    "ajuda": "Você pode inserir suas observações sobre a impressora aqui.",
    "multilinha": true,
    "padrao": ""
+  },
+  "curr_bed_type": {
+   "alvo": "process",
+   "tipo": "enum",
+   "modo": "simples",
+   "rotulo": "Tipo de placa",
+   "ajuda": "Tipos de placa suportadas pela impressora",
+   "opcoes": [
+    {
+     "valor": "Cool Plate",
+     "rotulo": "Placa Fria Lisa"
+    },
+    {
+     "valor": "Engineering Plate",
+     "rotulo": "Placa de Engenharia"
+    },
+    {
+     "valor": "High Temp Plate",
+     "rotulo": "Placa de Alta Temp. Lisa"
+    },
+    {
+     "valor": "Textured PEI Plate",
+     "rotulo": "Placa PEI Texturizada"
+    },
+    {
+     "valor": "Textured Cool Plate",
+     "rotulo": "Placa Fria Texturizada"
+    },
+    {
+     "valor": "Supertack Plate",
+     "rotulo": "Placa Fria (SuperTack)"
+    }
+   ],
+   "padrao": "Cool Plate",
+   "fora_das_abas": true
   }
  },
  "regras": [

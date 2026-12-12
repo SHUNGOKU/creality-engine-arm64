@@ -30,7 +30,7 @@ from flatten_profile import index, resolve  # noqa: E402
 import settings_schema as schema  # noqa: E402
 import orca_options  # noqa: E402
 
-API_VERSION = 6
+API_VERSION = 7
 
 # Operacoes de preparo testadas no Orca 2.5.1 CLI (ARM64). Aplicadas na ordem pedida.
 PREP_OPS = {
@@ -38,6 +38,93 @@ PREP_OPS = {
     "scale": ("--scale", float), "lay_flat": ("--ground-largest-face", None),
     "orient": ("--orient", None), "repair": ("--repair", None),
 }
+# Feitas aqui, direto nos triangulos (a linha de comando do Orca so tem escala uniforme e nao espelha):
+# scale_xyz = [sx, sy, sz] (a tela do Orca faz isso com o cadeado aberto); mirror = "x" | "y" | "z".
+PY_OPS = {"scale_xyz", "mirror"}
+
+
+def transform_tris(tris, ops):
+    """Escala por eixo e espelho em volta do centro da peca; depois apoia na mesa (z minimo = 0)."""
+    if not tris:
+        return tris
+    xs = [v for t in tris for v in t[0::3]]; ys = [v for t in tris for v in t[1::3]]; zs = [v for t in tris for v in t[2::3]]
+    cx, cy, cz = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2, (min(zs) + max(zs)) / 2
+    for op in ops:
+        if op["op"] == "scale_xyz":
+            sx, sy, sz = op["value"]
+            tris = [tuple(v for i in range(3) for v in (cx + (t[3 * i] - cx) * sx, cy + (t[3 * i + 1] - cy) * sy,
+                                                          cz + (t[3 * i + 2] - cz) * sz)) for t in tris]
+        elif op["op"] == "mirror":
+            k = "xyz".index(op["value"])
+            c = (cx, cy, cz)[k]
+            out = []
+            for t in tris:
+                pts = [list(t[3 * i:3 * i + 3]) for i in range(3)]
+                for pt in pts:
+                    pt[k] = 2 * c - pt[k]
+                pts = [pts[0], pts[2], pts[1]]  # espelhar inverte a face: troca a ordem para a normal continuar para fora
+                out.append(tuple(v for pt in pts for v in pt))
+            tris = out
+    zmin = min(v for t in tris for v in t[2::3])
+    return [tuple(v - zmin if i % 3 == 2 else v for i, v in enumerate(t)) for t in tris]
+
+
+# temperatura da mesa de cada tipo de placa (campos do perfil de filamento do Orca)
+BED_TEMP_KEY = {"Cool Plate": "cool_plate_temp", "Engineering Plate": "eng_plate_temp", "High Temp Plate": "hot_plate_temp",
+                "Textured PEI Plate": "textured_plate_temp", "Textured Cool Plate": "textured_cool_plate_temp",
+                "Supertack Plate": "supertack_plate_temp"}
+
+
+def bed_temp(proc_cfg, fil_cfg):
+    bed = proc_cfg.get("curr_bed_type") or orca_options.opcoes().get("curr_bed_type", {}).get("padrao", "Cool Plate")
+    key = BED_TEMP_KEY.get(bed, "hot_plate_temp")
+    v = fil_cfg.get(key, fil_cfg.get("hot_plate_temp"))
+    v = v[0] if isinstance(v, list) else v
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return None
+
+
+# ---------------------------------------------------------------- mensagens do motor em portugues
+_MSGS, _MSG_PATTERNS = None, None
+
+
+def translate(text):
+    """Traduz um aviso do Orca (que sai em ingles na linha de comando) com a traducao pt_BR oficial dele.
+    Linha por linha; mensagens com %1%, %2% sao casadas por padrao e os valores sao recolocados."""
+    global _MSGS, _MSG_PATTERNS
+    if _MSGS is None:
+        f = pathlib.Path(__file__).resolve().parent / "orca_msgs.json"
+        _MSGS = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+        _MSG_PATTERNS = []
+        for en, pt in _MSGS.items():
+            if re.search(r"%\d%|%s|%d", en):
+                pat = re.escape(en)
+                for ph in re.findall(r"%\d%|%s|%d", en):
+                    pat = pat.replace(re.escape(ph), "(.+?)", 1)
+                _MSG_PATTERNS.append((re.compile("^" + pat + "$"), en, pt))
+    out = []
+    for line in text.split("\n"):
+        s = line.strip()
+        if not s:
+            continue
+        if s in _MSGS:
+            out.append(_MSGS[s]); continue
+        for rx, en, pt in _MSG_PATTERNS:
+            m = rx.match(s)
+            if m:
+                phs = re.findall(r"%\d%|%s|%d", en)
+                vals = dict(zip(phs, m.groups()))
+                res = pt
+                for ph, v in vals.items():
+                    res = res.replace(ph, v)
+                for k, v in enumerate(m.groups(), 1):  # %1% na traducao mesmo se o ingles usava %s
+                    res = res.replace(f"%{k}%", v)
+                out.append(res); break
+        else:
+            out.append(s)
+    return "\n".join(out)
 
 
 def read_stl_triangles(path):
@@ -332,7 +419,7 @@ class Engine:
             cmd = ["xvfb-run", "-a"] + cmd
         return {"job": job, "jd": jd, "out": out, "cmd": cmd, "safe": safe, "process": process, "filament": filament,
                 "applied": applied, "temps": {"bico": schema.read_value(schema.BY_KEY["nozzle_temperature"], fil_cfg),
-                                              "mesa": schema.read_value(schema.BY_KEY["hot_plate_temp"], fil_cfg)}}
+                                              "mesa": bed_temp(proc_cfg, fil_cfg)}}
 
     def _finish_slice(self, meta, rc, log, secs):
         job, jd, out, safe = meta["job"], meta["jd"], meta["out"], meta["safe"]
@@ -348,6 +435,16 @@ class Engine:
                 result["resultado_motor"] = json.loads(rj.read_text())
             except Exception:
                 pass
+        # avisos do fatiamento (os mesmos que a tela do Orca mostra), traduzidos para o portugues do Orca
+        avisos, vistos = [], set()
+        rm = result.get("resultado_motor") or {}
+        textos = [w.get("text", "") for w in rm.get("warnings", []) if isinstance(w, dict) and w.get("class", "").startswith("slicing_warning")]
+        textos += [p.get("warning_message", "") for p in rm.get("sliced_plates", []) if isinstance(p, dict)]
+        for t in textos:
+            if t and t not in vistos:
+                vistos.add(t)
+                avisos.append({"texto": translate(t), "original": t})
+        result["avisos"] = avisos
         gcodes = sorted(out.glob("*.gcode"))
         if not gcodes:
             result["erro"] = "o motor nao gerou G-code"
@@ -390,9 +487,20 @@ class Engine:
             raise ValueError(f"formato nao suportado: {ext or '(sem extensao)'}")
         if not isinstance(ops, list) or len(ops) > 20:
             raise ValueError("ops deve ser uma lista (no maximo 20 operacoes)")
-        args = []
+        args, py_ops = [], []
         for op in ops:
             name = op.get("op") if isinstance(op, dict) else None
+            if name in PY_OPS:
+                if name == "scale_xyz":
+                    v = op.get("value")
+                    if not (isinstance(v, list) and len(v) == 3 and all(isinstance(x, (int, float)) and 0.01 <= x <= 100 for x in v)):
+                        raise ValueError("escala por eixo: informe 3 fatores entre 0,01 e 100 (1% a 10000%)")
+                    py_ops.append({"op": name, "value": [float(x) for x in v]})
+                else:
+                    if op.get("value") not in ("x", "y", "z"):
+                        raise ValueError("espelhar: eixo deve ser x, y ou z")
+                    py_ops.append({"op": name, "value": op["value"]})
+                continue
             if name not in PREP_OPS:
                 raise ValueError(f"operacao desconhecida: {name}")
             flag, kind = PREP_OPS[name]
@@ -447,6 +555,8 @@ class Engine:
                 raise RuntimeError("Falha ao carregar um arquivo de modelo.\n" + "\n".join(log.splitlines()[-20:]))
             raise RuntimeError("o motor nao conseguiu preparar o modelo\n" + "\n".join(log.splitlines()[-20:]))
         tris = [t for f in stls for t in read_stl_triangles(f)]
+        if py_ops:
+            tris = transform_tris(tris, py_ops)
         result = jd / (pathlib.Path(safe).stem + ".stl")
         size = write_stl(tris, result)
         with self.lock:
