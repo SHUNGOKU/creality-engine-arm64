@@ -23,7 +23,11 @@ jobs:
             echo "=== --info $f"; timeout 60 xvfb-run -a squashfs-root/AppRun --info /tmp/m/$f.stl 2>&1 | tail -15
           done
           echo "=== --repair cubo_furado"; mkdir -p /tmp/o
-          timeout 120 xvfb-run -a squashfs-root/AppRun --repair --debug 3 --export-stl --outputdir /tmp/o /tmp/m/cubo_furado.stl 2>&1 | grep -i 'repair\|weld\|fail' | head -20
+          timeout 120 xvfb-run -a squashfs-root/AppRun --repair --debug 3 --logfile /tmp/o/log.txt --export-stl --outputdir /tmp/o /tmp/m/cubo_furado.stl > /dev/null 2>&1; echo "rc=$?"
+          ls -la /tmp/o; grep -i 'repair\|weld\|fail' /tmp/o/log.txt* | head -20
+          echo "=== --repair placa_aberta"; mkdir -p /tmp/o2
+          timeout 120 xvfb-run -a squashfs-root/AppRun --repair --debug 3 --logfile /tmp/o2/log.txt --export-stl --outputdir /tmp/o2 /tmp/m/placa_aberta.stl > /tmp/o2/out.txt 2>&1; echo "rc=$?"
+          tail -5 /tmp/o2/out.txt; grep -i 'repair\|weld\|fail\|error' /tmp/o2/log.txt* | head -20
       - name: API - /inspect e /prepare com reparo
         run: |
           python3 tools/slice_api.py --engine "$PWD/squashfs-root/AppRun" --resources res --workdir /tmp/jobs --export-dir "" --token-file /tmp/tok --port 8765 > /tmp/api.log 2>&1 &

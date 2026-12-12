@@ -417,11 +417,13 @@ class Engine:
         out.mkdir()
         repairing = "--repair" in args
         # no reparo, o log em nivel "info" traz o que o Orca consertou (soldou, fechou furos...)
-        cmd = [str(self.exe)] + args + (["--debug", "3"] if repairing else []) + \
+        logfile = jd / "orca.log"
+        cmd = [str(self.exe)] + args + (["--debug", "3", "--logfile", str(logfile)] if repairing else []) + \
             ["--ensure-on-bed", "--export-stl", "--outputdir", str(out), str(model)]
         if shutil.which("xvfb-run"):
             cmd = ["xvfb-run", "-a"] + cmd
         with self.lock:
+            before = self._info(model) if repairing else []
             t0 = time.time()
             try:
                 r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
@@ -429,7 +431,16 @@ class Engine:
             except subprocess.TimeoutExpired:
                 rc, log = -1, "tempo esgotado (3 min)"
             secs = round(time.time() - t0, 1)
+        if repairing and logfile.exists():
+            log = logfile.read_text(errors="replace") + "\n" + log
         stls = sorted((out / "stl").glob("*.stl")) if (out / "stl").is_dir() else []
+        if repairing and (rc != 0 or not stls):
+            # o reparo falhou: devolve o motivo do Orca em vez de um erro generico
+            rep = parse_repair(log)
+            fail = next((x for x in rep if x.get("falhou")), None)
+            if fail:
+                self._cleanup()
+                raise RuntimeError(f"Falha ao reparar o seguinte objeto modelo: {fail['erro']}\n" + "\n".join(log.splitlines()[-20:]))
         if rc != 0 or not stls:
             self._cleanup()
             raise RuntimeError("o motor nao conseguiu preparar o modelo\n" + "\n".join(log.splitlines()[-20:]))
@@ -442,7 +453,15 @@ class Engine:
         res = {"job": job, "arquivo": result.name, "tamanho_mm": size, "triangulos": len(tris),
                "objetos": len(stls), "segundos": secs, "malha": malha}
         if repairing:
-            res["reparo"] = parse_repair(log)
+            rep = parse_repair(log)
+            ab = sum(o.get("open_edges", 0) for o in before)
+            de = sum(o.get("open_edges", 0) for o in malha)
+            fb = sum(o.get("number_of_facets", 0) for o in before)
+            if not rep:  # sem as linhas de log: resume pela comparacao antes/depois
+                rep = [{"modificado": ab != de or fb != len(tris), "nome": safe}]
+            for x in rep:
+                x.update(arestas_abertas_antes=ab, arestas_abertas_depois=de)
+            res["reparo"] = rep
         return res
 
     def _info(self, model):
