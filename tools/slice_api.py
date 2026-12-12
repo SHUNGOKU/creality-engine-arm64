@@ -443,6 +443,8 @@ class Engine:
                 raise RuntimeError(f"Falha ao reparar o seguinte objeto modelo: {fail['erro']}\n" + "\n".join(log.splitlines()[-20:]))
         if rc != 0 or not stls:
             self._cleanup()
+            if "Loading of a model file failed" in log:
+                raise RuntimeError("Falha ao carregar um arquivo de modelo.\n" + "\n".join(log.splitlines()[-20:]))
             raise RuntimeError("o motor nao conseguiu preparar o modelo\n" + "\n".join(log.splitlines()[-20:]))
         tris = [t for f in stls for t in read_stl_triangles(f)]
         result = jd / (pathlib.Path(safe).stem + ".stl")
@@ -470,9 +472,13 @@ class Engine:
             cmd = ["xvfb-run", "-a"] + cmd
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-            return parse_info(r.stdout)
         except subprocess.TimeoutExpired:
             return []
+        self.last_info_error = None
+        objs = parse_info(r.stdout)
+        if not objs and "Loading of a model file failed" in (r.stdout + r.stderr):
+            self.last_info_error = "Falha ao carregar um arquivo de modelo."  # texto da traducao pt_BR do Orca
+        return objs
 
     def inspect(self, data, filename):
         """Conta os erros da malha com o proprio Orca (o mesmo numero do aviso da lista de objetos dele)."""
@@ -487,9 +493,10 @@ class Engine:
         try:
             with self.lock:
                 objs = self._info(jd / safe)
+                err = getattr(self, "last_info_error", None)
         finally:
             shutil.rmtree(jd, ignore_errors=True)
-        return {"objetos": objs}
+        return {"objetos": objs, **({"erro_carregar": err} if err else {})}
 
     def prepared_path(self, job):
         if not re.fullmatch(r"prep-[\w\-]+", job):
