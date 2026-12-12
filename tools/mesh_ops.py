@@ -243,23 +243,14 @@ def _earclip(poly, P):
 def cut(tris, axis, frac, keep="both"):
     """Corta no plano axis = min + frac * (max - min). Devolve (parte_de_baixo, parte_de_cima); a que nao foi
     pedida em keep vem vazia. Cada parte sai fechada: a face cortada e tampada.
-    Cada pedaco solto da malha e cortado sozinho: pecas feitas de varias cascas que se sobrepoem (comum em
-    modelos de jogo e kits) cortam certo, cada uma com a sua tampa."""
+    Pecas feitas de varias cascas que se encostam ou se sobrepoem (comum em kits) tambem cortam certo:
+    o contorno de cada casca e seguido pelo sentido dos triangulos dela."""
     k = "xyz".index(axis)
     lo, hi = bbox(tris)
     if not 0.0 < frac < 1.0:
         raise MeshError("a posição do corte precisa ficar dentro da peça")
     c = lo[k] + frac * (hi[k] - lo[k])
-    lower, upper = [], []
-    for comp in split(tris):
-        ks = [v for t in comp for v in t[k::3]]
-        if max(ks) < c:
-            lower += comp
-        elif min(ks) > c:
-            upper += comp
-        else:
-            a, b = _cut_shell(comp, k, c)
-            lower += a; upper += b
+    lower, upper = _cut_shell(tris, k, c)
     if not lower or not upper:
         raise MeshError("o plano de corte não passa pela peça")
     return (lower if keep in ("both", "lower") else []), (upper if keep in ("both", "upper") else [])
@@ -272,8 +263,8 @@ def _cut_shell(tris, k, c):
             break
         c += 2.3e-6
     ui, vi = _uv_axes(k)
-    pts3 = {}      # chave da aresta cortada -> ponto 3D (igual para os dois triangulos vizinhos)
-    seg_adj = {}   # ponto -> pontos vizinhos no contorno do corte
+    pts3 = {}      # aresta cortada -> ponto 3D (o mesmo para os dois triangulos vizinhos)
+    out_edges = {}  # ponto -> pontos seguintes no contorno (sentido: material de baixo a esquerda, visto de +k)
     below, above = [], []
 
     def ipoint(a, b):
@@ -296,66 +287,99 @@ def _cut_shell(tris, k, c):
             below.append(t); continue
         if d[0] > 0 and d[1] > 0 and d[2] > 0:
             above.append(t); continue
-        poly_b, poly_a, cuts = [], [], []
+        poly_b, poly_a, is_cut = [], [], []
         for i in range(3):
             p, q = P3[i], P3[(i + 1) % 3]
-            (poly_b if d[i] < 0 else poly_a).append(p)
+            if d[i] < 0:
+                poly_b.append(p); is_cut.append(False)
+            else:
+                poly_a.append(p)
             if (d[i] < 0) != (d[(i + 1) % 3] < 0):
                 x = ipoint(p, q)
-                poly_b.append(x); poly_a.append(x); cuts.append(x)
+                poly_b.append(x); poly_a.append(x); is_cut.append(True)
         for poly, dest in ((poly_b, below), (poly_a, above)):
             for j in range(1, len(poly) - 1):  # leque (poligono convexo, mesma ordem = mesma normal)
                 dest.append(poly[0] + poly[j] + poly[j + 1])
-        a, b = cuts
-        seg_adj.setdefault(a, []).append(b)
-        seg_adj.setdefault(b, []).append(a)
-
-    if any(len(v) != 2 for v in seg_adj.values()):
-        raise MeshError("a malha tem furos ou partes encostadas na altura do corte. Use Reparar antes de cortar.")
-
-    # contornos fechados da face cortada
-    loops, seen = [], set()
-    for start in seg_adj:
-        if start in seen:
-            continue
-        loop = [start]; seen.add(start)
-        prev, cur = None, start
-        while True:
-            n0, n1 = seg_adj[cur]
-            nx = n1 if n0 == prev else n0
-            if nx == start:
+        # na parte de baixo, a aresta do corte aparece como (a -> b) entre dois pontos cortados seguidos;
+        # a tampa (normal +k) precisa percorre-la ao contrario: b -> a
+        n = len(poly_b)
+        for j in range(n):
+            if is_cut[j] and is_cut[(j + 1) % n]:
+                a, b = poly_b[j], poly_b[(j + 1) % n]
+                out_edges.setdefault(b, []).append(a)
                 break
-            if nx in seen:
-                raise MeshError("contorno do corte inválido")
-            loop.append(nx); seen.add(nx); prev, cur = cur, nx
-        if len(loop) >= 3:
-            loops.append(loop)
 
-    # tampa: contornos externos (anti-horario) com seus furos (horario), triangulados
-    allpts = [p for lp in loops for p in lp]
-    index = {p: i for i, p in enumerate(allpts)}
-    P2 = [(p[ui], p[vi]) for p in allpts]
-    polys = [[index[p] for p in lp] for lp in loops]
+    # contornos: segue as arestas no sentido certo; onde duas cascas se encostam (ponto com 2 saidas),
+    # vira o mais possivel para a esquerda, para cada casca fechar o seu proprio contorno
+    def uv(p):
+        return (p[ui], p[vi])
+    used = {p: [False] * len(v) for p, v in out_edges.items()}
+    loops = []
+    for start, outs in out_edges.items():
+        for oi in range(len(outs)):
+            if used[start][oi]:
+                continue
+            loop = [start]; used[start][oi] = True
+            prev, cur = start, outs[oi]
+            guard = 0
+            while cur != start:
+                loop.append(cur)
+                cand = [(j, q) for j, q in enumerate(out_edges.get(cur, [])) if not used[cur][j]]
+                if not cand:
+                    raise MeshError("a malha tem furos na altura do corte. Use Reparar antes de cortar.")
+                if len(cand) > 1:
+                    pu, cu = uv(prev), uv(cur)
+                    h = math.atan2(cu[1] - pu[1], cu[0] - pu[0])
+                    def turn(q):
+                        qu = uv(q[1])
+                        a = math.atan2(qu[1] - cu[1], qu[0] - cu[0]) - h
+                        while a <= -math.pi: a += 2 * math.pi
+                        while a > math.pi: a -= 2 * math.pi
+                        return a if q[1] != prev else -10.0  # voltar pelo mesmo caminho so em ultimo caso
+                    j, q = max(cand, key=turn)
+                else:
+                    j, q = cand[0]
+                used[cur][j] = True
+                prev, cur = cur, q
+                guard += 1
+                if guard > 4 * len(out_edges) + 10:
+                    raise MeshError("contorno do corte inválido")
+            if len(loop) >= 3:
+                loops.append(loop)
+    if not loops:
+        raise MeshError("o plano de corte não passa pela peça")
+
+    # tampa: contornos anti-horarios (externos) com os horarios (furos) dentro deles
+    allpts = []
+    index = {}
+    polys = []
+    for lp in loops:
+        pl = []
+        for p in lp:
+            pl.append(len(allpts)); allpts.append(p)  # cada contorno com os seus indices (pontos podem se repetir)
+        polys.append(pl)
+    P2 = [uv(p) for p in allpts]
     pts2 = [[P2[i] for i in pl] for pl in polys]
-    depth = []
-    for a, pl in enumerate(pts2):
-        probe = pl[0]
-        depth.append(sum(1 for b, other in enumerate(pts2) if b != a and _inside(probe, other)))
-    for a, pl in enumerate(polys):
-        ar = _area2(pts2[a])
-        want_ccw = depth[a] % 2 == 0
-        if (ar > 0) != want_ccw:
-            pl.reverse(); pts2[a] = pts2[a][::-1]
+    areas = [_area2(pp) for pp in pts2]
+    outers = [i for i, a in enumerate(areas) if a > 0]
+    holes_of = {i: [] for i in outers}
+    for h, a in enumerate(areas):
+        if a >= 0:
+            continue
+        mine = set(map(tuple, pts2[h]))
+        best = None
+        for o in outers:
+            others = set(map(tuple, pts2[o]))
+            probe = next((q for q in pts2[h] if q not in others), None)
+            if probe is not None and _inside(probe, pts2[o]) and (best is None or areas[o] < areas[best]):
+                best = o
+        if best is None:
+            raise MeshError("a malha tem faces invertidas na altura do corte. Use Reparar antes de cortar.")
+        holes_of[best].append(polys[h])
     cap = []
     _bridge_holes.P = P2
-    for a, pl in enumerate(polys):
-        if depth[a] % 2:
-            continue
-        holes = []
-        for b, hl in enumerate(polys):
-            if depth[b] == depth[a] + 1 and _inside(pts2[b][0], pts2[a]):
-                holes.append(hl)
-        merged = _bridge_holes(pl, holes) if holes else pl
+    for o in outers:
+        merged = _bridge_holes(polys[o], holes_of[o]) if holes_of[o] else polys[o]
         cap += _earclip(merged, P2)
     cap_b = [allpts[i] + allpts[j] + allpts[l] for i, j, l in cap]          # normal +k: para fora da parte de baixo
     cap_a = [allpts[i] + allpts[l] + allpts[j] for i, j, l in cap]          # invertida: para fora da parte de cima
