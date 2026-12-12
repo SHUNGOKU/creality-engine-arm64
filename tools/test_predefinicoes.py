@@ -82,14 +82,18 @@ check("  nomes das predefinições no G-code", cfg.get("print_settings_id") == "
 
 # 3. compatibilidade: o proprio Orca carrega o JSON exportado (com "inherits") direto pela linha de comando
 flat = pathlib.Path(sys.argv[4])
+# os arquivos vao para a pasta de predefinicoes do usuario do Orca (user/default/process e /filament), como se
+# fossem importados no Orca de PC; o proprio carregador de predefinicoes do Orca le e resolve o "inherits"
+datadir = pathlib.Path(sys.argv[5])
+proc_f = datadir / "user" / "default" / "process" / "Minha Predef.json"
+fil_f = datadir / "user" / "default" / "filament" / "Meu PLA.json"
+for path, obj in ((proc_f, p), (fil_f, f)):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(obj, indent=4))
 work = pathlib.Path("/tmp/compat"); work.mkdir(exist_ok=True)
-(work / "proc.json").write_text(json.dumps(p))
-(work / "fil.json").write_text(json.dumps(f))
 out = work / "out"; out.mkdir(exist_ok=True)
-datadir = sys.argv[5] if len(sys.argv) > 5 else None  # pasta de dados do Orca com system/ (como depois de abrir o Orca de PC)
-cmd = ["xvfb-run", "-a", ORCA] + (["--datadir", datadir] if datadir else []) + ["--slice", "0", "--arrange", "1", "--load-settings",
-       f"{flat/'machine.json'};{work/'proc.json'}", "--load-filaments", str(work / "fil.json"),
-       "--outputdir", str(out), str(model)]
+cmd = ["xvfb-run", "-a", ORCA, "--datadir", str(datadir), "--slice", "0", "--arrange", "1", "--load-settings",
+       f"{flat/'machine.json'};{proc_f}", "--load-filaments", str(fil_f), "--outputdir", str(out), str(model)]
 pr = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
 gc = list(out.glob("*.gcode"))
 txt = gc[0].read_text(errors="replace") if gc else ""
