@@ -17,6 +17,8 @@ Rotas:
     POST /inspect?filename  corpo = modelo -> erros da malha, contados pelo proprio Orca (--info)
     GET  /schema?level=simples|avancado   todas as opcoes da tela do Orca (abas, paginas, grupos)
     POST /state?process&filament  corpo = {"overrides": {...}}  valores atuais + escondidas/cinza
+    POST /preset/export    corpo = {"tipo","nome","herda","valores"} -> JSON de predefinicao do usuario do Orca
+    POST /preset/import?filename=x.json  corpo = .json/.zip/.orca_filament -> valores para o app
     Ajustes no fatiamento: ?overrides=<json> ou, sem limite de tamanho, cabecalho X-Overrides-Length: N
     e os N primeiros bytes do corpo com o JSON (o modelo vem logo depois).
 Token: cabecalho "X-Token: <token>" ou parametro ?token=<token>.
@@ -30,8 +32,9 @@ from flatten_profile import index, resolve  # noqa: E402
 import settings_schema as schema  # noqa: E402
 import mesh_ops  # noqa: E402
 import orca_options  # noqa: E402
+import presets  # noqa: E402
 
-API_VERSION = 8
+API_VERSION = 9
 
 # Operacoes de preparo testadas no Orca 2.5.1 CLI (ARM64). Aplicadas na ordem pedida.
 PREP_OPS = {
@@ -202,6 +205,32 @@ class Engine:
         d.pop("instantiation", None)
         return d
 
+    def resolved(self, kind, name):
+        return dict(resolve(self.idx, kind, name))
+
+    def parent_for(self, kind, inherits, hint=None):
+        """Predefinicao do sistema (da V3 SE 0.4) que serve de base para uma predefinicao do usuario."""
+        if kind == "machine":
+            return MACHINE
+        names = self.processes if kind == "process" else self.filaments
+        if inherits in names:
+            return inherits
+        hint = hint or {}
+        first = lambda v: (v[0] if isinstance(v, list) and v else v)
+        if kind == "process":
+            try:
+                lh = float(first(hint.get("layer_height")))
+                return min(names, key=lambda n: abs(float(first(self.resolved("process", n).get("layer_height", 0.2)) or 0.2) - lh))
+            except (TypeError, ValueError):
+                return self.default("process")
+        ftype = str(first(hint.get("filament_type")) or "").strip().upper()
+        if ftype:
+            same = [n for n in names if str(first(self.resolved("filament", n).get("filament_type")) or "").upper() == ftype]
+            if same:
+                gen = [n for n in same if n.lower().startswith("generic ")]
+                return sorted(gen or same, key=len)[0]
+        return self.default("filament")
+
     @staticmethod
     def _write(d, out):
         out.write_text(json.dumps(d, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -238,9 +267,9 @@ class Engine:
         for p in jobs[:-KEEP_JOBS]:
             shutil.rmtree(p, ignore_errors=True)
 
-    def slice(self, data, filename, process=None, filament=None, arrange=None, orient=0, overrides=None):
+    def slice(self, data, filename, process=None, filament=None, arrange=None, orient=0, overrides=None, names=None):
         """Fatiamento sincrono (rota /slice, mantida por compatibilidade)."""
-        meta = self._setup_slice(data, filename, process, filament, arrange, orient, overrides)
+        meta = self._setup_slice(data, filename, process, filament, arrange, orient, overrides, names)
         with self.lock:  # um fatiamento por vez
             t0 = time.time()
             try:
@@ -252,8 +281,8 @@ class Engine:
         return self._finish_slice(meta, rc, log, secs)
 
     # ---------------- fatiamento em segundo plano, com progresso real do Orca (--pipe) ----------------
-    def start_job(self, data, filename, process=None, filament=None, arrange=None, orient=0, overrides=None):
-        meta = self._setup_slice(data, filename, process, filament, arrange, orient, overrides)
+    def start_job(self, data, filename, process=None, filament=None, arrange=None, orient=0, overrides=None, names=None):
+        meta = self._setup_slice(data, filename, process, filament, arrange, orient, overrides, names)
         job = meta["job"]
         st = {"estado": "na_fila", "progresso": 0, "mensagem": "Na fila", "proc": None, "cancelado": False, "resultado": None}
         with self.jobs_lock:
@@ -360,7 +389,7 @@ class Engine:
             self._kill(st["proc"])
         return True
 
-    def _setup_slice(self, data, filename, process, filament, arrange, orient, overrides):
+    def _setup_slice(self, data, filename, process, filament, arrange, orient, overrides, names=None):
         ext = pathlib.Path(filename).suffix.lower()
         if ext not in ALLOWED_EXT:
             raise ValueError(f"formato nao suportado: {ext or '(sem extensao)'}; use {', '.join(sorted(ALLOWED_EXT))}")
@@ -393,6 +422,13 @@ class Engine:
                 target = fil_cfg if field["target"] == "filament" else proc_cfg
                 target[key] = schema.to_profile_value(field, value, target.get(key))
                 applied[key] = target[key]
+        # nome da predefinicao do usuario no G-code (o Orca grava print_settings_id / filament_settings_id)
+        for cfg, key, nm in ((proc_cfg, "print_settings_id", (names or {}).get("process")),
+                             (fil_cfg, "filament_settings_id", (names or {}).get("filament"))):
+            nm = (nm or "").strip()[:120]
+            if nm:
+                cfg["name"] = nm
+                cfg[key] = [nm] if key == "filament_settings_id" else nm
         self._write(mach_cfg, jd / "cfg" / "machine.json")
         self._write(proc_cfg, jd / "cfg" / "process.json")
         self._write(fil_cfg, jd / "cfg" / "filament.json")
@@ -786,7 +822,8 @@ def make_handler(engine, token):
                 return self._json(200, {"maquina": MACHINE, "processos": engine.processes,
                                         "filamentos": engine.filaments,
                                         "padrao": {"processo": engine.default("process"),
-                                                   "filamento": engine.default("filament")}})
+                                                   "filamento": engine.default("filament")},
+                                        "chaves": presets.preset_keys()})
             m = re.fullmatch(r"/jobs/([\w\-]+)", u.path)
             if m:
                 st = engine.job_status(m.group(1))
@@ -843,6 +880,30 @@ def make_handler(engine, token):
                 except (ValueError, json.JSONDecodeError) as e:
                     return self._json(400, {"ok": False, "erro": f"corpo inválido: {e}"})
                 return self._json(200, engine.state(g("process"), g("filament"), ov))
+            if u.path == "/preset/export":
+                try:
+                    n = int(self.headers.get("Content-Length", "0") or 0)
+                    body = json.loads(self.rfile.read(n) or b"{}") if 0 < n < 4 * 2**20 else {}
+                    vals = body.get("valores") or {}
+                    if not isinstance(vals, dict):
+                        raise ValueError("valores deve ser um objeto JSON")
+                    res = presets.export_preset(engine, body.get("tipo"), body.get("nome"), body.get("herda"), vals)
+                except (ValueError, json.JSONDecodeError) as e:
+                    return self._json(400, {"ok": False, "erro": str(e)})
+                res.update(ok=True)
+                return self._json(200, res)
+            if u.path == "/preset/import":
+                try:
+                    n = int(self.headers.get("Content-Length", "0") or 0)
+                    if n <= 0 or n > 64 * 2**20:
+                        raise ValueError("arquivo vazio ou maior que 64 MB")
+                    res = presets.import_presets(engine, self.rfile.read(n), g("filename") or "predefinicao.json")
+                except ValueError as e:
+                    return self._json(400, {"ok": False, "erro": str(e)})
+                except Exception as e:
+                    return self._json(400, {"ok": False, "erro": f"não consegui ler o arquivo: {e}"})
+                res.update(ok=True)
+                return self._json(200, res)
             if u.path not in ("/slice", "/prepare", "/jobs/slice", "/inspect"):
                 return self._json(404, {"ok": False, "erro": "rota desconhecida"})
             try:
@@ -886,7 +947,8 @@ def make_handler(engine, token):
                 if not isinstance(ov, dict):
                     raise ValueError("overrides deve ser um objeto JSON")
                 args = (data, g("filename") or "modelo.stl", g("process"), g("filament"),
-                        None if g("arrange") is None else int(g("arrange")), int(g("orient") or 0), ov)
+                        None if g("arrange") is None else int(g("arrange")), int(g("orient") or 0), ov,
+                        {"process": g("nome_processo"), "filament": g("nome_filamento")})
                 if u.path == "/jobs/slice":
                     return self._json(200, {"ok": True, "job": engine.start_job(*args)})
                 res = engine.slice(*args)
