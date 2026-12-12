@@ -28,9 +28,10 @@ from urllib.parse import parse_qs, quote, urlparse
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from flatten_profile import index, resolve  # noqa: E402
 import settings_schema as schema  # noqa: E402
+import mesh_ops  # noqa: E402
 import orca_options  # noqa: E402
 
-API_VERSION = 7
+API_VERSION = 8
 
 # Operacoes de preparo testadas no Orca 2.5.1 CLI (ARM64). Aplicadas na ordem pedida.
 PREP_OPS = {
@@ -40,33 +41,13 @@ PREP_OPS = {
 }
 # Feitas aqui, direto nos triangulos (a linha de comando do Orca so tem escala uniforme e nao espelha):
 # scale_xyz = [sx, sy, sz] (a tela do Orca faz isso com o cadeado aberto); mirror = "x" | "y" | "z".
-PY_OPS = {"scale_xyz", "mirror"}
+PY_OPS = {"scale_xyz", "mirror", "cut", "split"}
+MAX_PARTS = 60
 
 
 def transform_tris(tris, ops):
-    """Escala por eixo e espelho em volta do centro da peca; depois apoia na mesa (z minimo = 0)."""
-    if not tris:
-        return tris
-    xs = [v for t in tris for v in t[0::3]]; ys = [v for t in tris for v in t[1::3]]; zs = [v for t in tris for v in t[2::3]]
-    cx, cy, cz = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2, (min(zs) + max(zs)) / 2
-    for op in ops:
-        if op["op"] == "scale_xyz":
-            sx, sy, sz = op["value"]
-            tris = [tuple(v for i in range(3) for v in (cx + (t[3 * i] - cx) * sx, cy + (t[3 * i + 1] - cy) * sy,
-                                                          cz + (t[3 * i + 2] - cz) * sz)) for t in tris]
-        elif op["op"] == "mirror":
-            k = "xyz".index(op["value"])
-            c = (cx, cy, cz)[k]
-            out = []
-            for t in tris:
-                pts = [list(t[3 * i:3 * i + 3]) for i in range(3)]
-                for pt in pts:
-                    pt[k] = 2 * c - pt[k]
-                pts = [pts[0], pts[2], pts[1]]  # espelhar inverte a face: troca a ordem para a normal continuar para fora
-                out.append(tuple(v for pt in pts for v in pt))
-            tris = out
-    zmin = min(v for t in tris for v in t[2::3])
-    return [tuple(v - zmin if i % 3 == 2 else v for i, v in enumerate(t)) for t in tris]
+    """Compatibilidade: agora em mesh_ops.transform."""
+    return mesh_ops.transform(tris, ops)
 
 
 # temperatura da mesa de cada tipo de placa (campos do perfil de filamento do Orca)
@@ -137,6 +118,13 @@ def read_stl_triangles(path):
         return [vs[i] + vs[i + 1] + vs[i + 2] for i in range(0, len(vs) - 2, 3)]
     n = struct.unpack("<I", data[80:84])[0]
     return [struct.unpack("<9f", data[84 + i * 50 + 12:84 + i * 50 + 48]) for i in range(n)]
+
+
+def write_size(tris):
+    if not tris:
+        return [0, 0, 0]
+    (x0, y0, z0), (x1, y1, z1) = mesh_ops.bbox(tris)
+    return [round(x1 - x0, 2), round(y1 - y0, 2), round(z1 - z0, 2)]
 
 
 def write_stl(tris, path):
@@ -496,6 +484,14 @@ class Engine:
                     if not (isinstance(v, list) and len(v) == 3 and all(isinstance(x, (int, float)) and 0.01 <= x <= 100 for x in v)):
                         raise ValueError("escala por eixo: informe 3 fatores entre 0,01 e 100 (1% a 10000%)")
                     py_ops.append({"op": name, "value": [float(x) for x in v]})
+                elif name == "cut":
+                    ax, fr, keep = op.get("axis"), op.get("frac"), op.get("keep", "both")
+                    if ax not in ("x", "y", "z") or not isinstance(fr, (int, float)) or not 0.001 <= fr <= 0.999 \
+                            or keep not in ("both", "lower", "upper"):
+                        raise ValueError("corte: informe eixo (x, y ou z), posição entre 0,1% e 99,9% e o que manter")
+                    py_ops.append({"op": name, "axis": ax, "frac": float(fr), "keep": keep, "face_down": bool(op.get("face_down"))})
+                elif name == "split":
+                    py_ops.append({"op": name})
                 else:
                     if op.get("value") not in ("x", "y", "z"):
                         raise ValueError("espelhar: eixo deve ser x, y ou z")
@@ -554,16 +550,45 @@ class Engine:
             if "Loading of a model file failed" in log:
                 raise RuntimeError("Falha ao carregar um arquivo de modelo.\n" + "\n".join(log.splitlines()[-20:]))
             raise RuntimeError("o motor nao conseguiu preparar o modelo\n" + "\n".join(log.splitlines()[-20:]))
-        tris = [t for f in stls for t in read_stl_triangles(f)]
-        if py_ops:
-            tris = transform_tris(tris, py_ops)
+        # cada objeto exportado pelo Orca vira uma parte; corte e divisao podem criar mais partes
+        parts = [read_stl_triangles(f) for f in stls]
+        try:
+            for op in py_ops:
+                if op["op"] in ("scale_xyz", "mirror"):
+                    parts = [mesh_ops.transform(pt, [op]) for pt in parts]
+                elif op["op"] == "cut":
+                    new = []
+                    for pt in parts:
+                        lo, up = mesh_ops.cut(pt, op["axis"], op["frac"], op["keep"])
+                        for half, side in ((lo, "lower"), (up, "upper")):
+                            if half:
+                                new.append(mesh_ops.place_cut_face_down(half, op["axis"], side) if op["face_down"]
+                                           else mesh_ops.drop_to_bed(half))
+                    parts = new
+                elif op["op"] == "split":
+                    parts = [mesh_ops.drop_to_bed(c) for pt in parts for c in mesh_ops.split(pt)]
+                if len(parts) > MAX_PARTS:
+                    raise mesh_ops.MeshError(f"o modelo ficaria com {len(parts)} partes (máximo {MAX_PARTS})")
+        except mesh_ops.MeshError as e:
+            self._cleanup()
+            raise ValueError(str(e))
+        tris = [t for pt in parts for t in pt]
         result = jd / (pathlib.Path(safe).stem + ".stl")
         size = write_stl(tris, result)
+        part_files = []
+        for i, pt in enumerate(parts, 1):
+            f = jd / f"parte_{i:02d}.stl"
+            write_stl(pt, f)
+            part_files.append(f)
         with self.lock:
-            malha = self._info(stls[0]) if len(stls) == 1 else [o for f in stls for o in self._info(f)]
+            infos = self._info(part_files if (py_ops or len(stls) > 1) else stls)
+        by_name = {o.get("nome"): o for o in infos}
+        malha = [by_name.get(f.name) or by_name.get(stls[0].name) or {} for f in part_files] if infos else []
         self._cleanup()
+        partes = [{"indice": i, "url": f"/prepared/{job}/{i}", "tamanho_mm": write_size(pt), "triangulos": len(pt),
+                   **({"malha": malha[i - 1]} if malha and malha[i - 1] else {})} for i, pt in enumerate(parts, 1)]
         res = {"job": job, "arquivo": result.name, "tamanho_mm": size, "triangulos": len(tris),
-               "objetos": len(stls), "segundos": secs, "malha": malha}
+               "objetos": len(stls), "segundos": secs, "malha": [m for m in malha if m], "partes": partes}
         if repairing:
             rep = parse_repair(log)
             ab = sum(o.get("open_edges", 0) for o in before)
@@ -577,7 +602,8 @@ class Engine:
         return res
 
     def _info(self, model):
-        cmd = [str(self.exe), "--info", str(model)]
+        models = model if isinstance(model, list) else [model]
+        cmd = [str(self.exe), "--info"] + [str(m) for m in models]
         if shutil.which("xvfb-run"):
             cmd = ["xvfb-run", "-a"] + cmd
         try:
@@ -608,11 +634,14 @@ class Engine:
             shutil.rmtree(jd, ignore_errors=True)
         return {"objetos": objs, **({"erro_carregar": err} if err else {})}
 
-    def prepared_path(self, job):
+    def prepared_path(self, job, part=None):
         if not re.fullmatch(r"prep-[\w\-]+", job):
             return None
-        files = sorted((self.workdir / job).glob("*.stl"))
-        files = [f for f in files if f.parent == self.workdir / job]
+        jd = self.workdir / job
+        if part is not None:
+            f = jd / f"parte_{int(part):02d}.stl"
+            return f if f.exists() else None
+        files = sorted(f for f in jd.glob("*.stl") if not f.name.startswith("parte_"))
         return files[0] if files else None
 
     def gcode_path(self, job):
@@ -768,9 +797,9 @@ def make_handler(engine, token):
             if u.path == "/settings":
                 g = lambda k: (q.get(k) or [None])[0]
                 return self._json(200, engine.settings(g("process"), g("filament"), g("level") or "basico"))
-            m = re.fullmatch(r"/prepared/([\w\-]+)", u.path)
+            m = re.fullmatch(r"/prepared/([\w\-]+)(?:/(\d{1,3}))?", u.path)
             if m:
-                p = engine.prepared_path(m.group(1))
+                p = engine.prepared_path(m.group(1), m.group(2))
                 if not p:
                     return self._json(404, {"ok": False, "erro": "modelo preparado nao encontrado"})
                 self.send_response(200)

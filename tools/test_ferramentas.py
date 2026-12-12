@@ -76,6 +76,27 @@ r = slice_(D / "cubo_ok.stl", {})
 g = req(r["gcode_url"]).decode(errors="ignore")
 check("sem escolher: placa padrao do Orca a 50 °C", any("S50" in l for l in g.splitlines() if l.startswith(("M190", "M140"))),
       [l for l in g.splitlines() if l.startswith("; curr_bed_type")])
+# 5. corte reto e divisao em partes (feitos pela API; o Orca confere se as partes sairam fechadas)
+vo = info_of(orig, "orig")["volume_mm3"]
+for ax, fr in (("z", 0.5), ("x", 0.37), ("y", 0.61), ("z", 17.5 / 24)):
+    r = prepare(D / "previa.stl", [{"op": "cut", "axis": ax, "frac": fr, "keep": "both", "face_down": True}])
+    ps = r.get("partes") or []
+    ms = [p.get("malha", {}) for p in ps]
+    vols = []
+    for p in ps:
+        stl = pathlib.Path(f"/tmp/corte_{ax}_{p['indice']}.stl"); stl.write_bytes(req(p["url"]))
+        out = subprocess.run(["xvfb-run", "-a", ORCA, "--info", str(stl)], capture_output=True, text=True, timeout=120).stdout
+        vols.append(parse_info(out)[0]["volume_mm3"])
+    check(f"cortar em {ax.upper()} a {fr:.0%}: 2 partes fechadas, volume somado = original",
+          len(ps) == 2 and all(m.get("fechada") for m in ms) and abs(sum(vols) - vo) < 2,
+          f"{[p['tamanho_mm'] for p in ps]} vol {vols} (original {vo}) malha {[m.get('open_edges') for m in ms]}")
+r = prepare(D / "previa.stl", [{"op": "cut", "axis": "z", "frac": 0.5, "keep": "upper"}])
+check("cortar e manter so a parte de cima", len(r.get("partes") or []) == 1, [p["tamanho_mm"] for p in r.get("partes") or []])
+r = prepare(D / "previa.stl", [{"op": "split"}])
+check("dividir em partes soltas (peça de teste: 4)", len(r.get("partes") or []) == 4, [p["tamanho_mm"] for p in r.get("partes") or []])
+r = prepare(D / "cubo_furado.stl", [{"op": "cut", "axis": "z", "frac": 0.5}])
+check("cortar malha furada: o Orca repara ao abrir, corte sai fechado ou avisa", (r.get("ok") and all(p.get("malha", {}).get("fechada") for p in r["partes"])) or ("Reparar" in (r.get("erro") or "")), r.get("erro") or [p.get("malha") for p in r.get("partes", [])])
+
 s = json.loads(req("/schema?level=simples"))
 check("/schema traz o tipo de placa", "curr_bed_type" in s.get("extras", {}), list(s.get("extras", {})))
 print("FALHAS:", falhas)
