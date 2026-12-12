@@ -92,7 +92,8 @@ for path, obj in ((proc_f, p), (fil_f, f)):
     path.write_text(json.dumps(obj, indent=4))
 work = pathlib.Path("/tmp/compat"); work.mkdir(exist_ok=True)
 out = work / "out"; out.mkdir(exist_ok=True)
-cmd = ["xvfb-run", "-a", ORCA, "--datadir", str(datadir), "--slice", "0", "--arrange", "1", "--load-settings",
+logf = work / "orca.log"
+cmd = ["xvfb-run", "-a", ORCA, "--datadir", str(datadir), "--debug", "4", "--logfile", str(logf), "--slice", "0", "--arrange", "1", "--load-settings",
        f"{flat/'machine.json'};{proc_f}", "--load-filaments", str(fil_f), "--outputdir", str(out), str(model)]
 pr = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
 gc = list(out.glob("*.gcode"))
@@ -101,7 +102,9 @@ c2 = {m.group(1): m.group(2) for m in re.finditer(r"^; (\w+) = (.*)$", txt, re.M
 check("compatibilidade: o Orca lê a predefinição exportada (herdando do sistema)",
       bool(gc) and c2.get("wall_loops") == "4" and c2.get("sparse_infill_density") == "33%",
       {k: c2.get(k) for k in ("wall_loops", "sparse_infill_density", "layer_height", "print_settings_id")}
-      if gc else (pr.stdout + pr.stderr)[-1500:])
+      if gc else (pr.stdout + pr.stderr)[-800:] + "\n--- log:\n" + "\n".join(
+          l for l in (logf.read_text(errors="replace").splitlines() if logf.exists() else [])
+          if re.search(r"Minha|Meu PLA|user|inherit|load_user|vendor|system|data_dir|error", l, re.I))[-6000:])
 
 # 4. erros claros
 e = jpost("/preset/export", {"tipo": "process", "nome": "x", "herda": PROC, "valores": {"wall_loops": "abc"}})
