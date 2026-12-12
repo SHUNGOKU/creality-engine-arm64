@@ -23,4 +23,7 @@ jobs:
           python3 tools/flatten_profile.py "$V" machine "Creality Ender-3 V3 SE 0.4 nozzle" /tmp/flat/machine.json
           python3 tools/slice_api.py --engine "$PWD/squashfs-root/AppRun" --resources res --workdir /tmp/jobs --export-dir "" --token-file /tmp/tok --port 8765 > /tmp/api.log 2>&1 &
           for i in $(seq 1 20); do curl -sf localhost:8765/health > /dev/null && break; sleep 1; done
-          python3 tools/test_predefinicoes.py "$(cat /tmp/tok)" /tmp/m "$PWD/squashfs-root/AppRun" /tmp/flat || { tail -40 /tmp/api.log; exit 1; }
+          # pasta de dados do Orca como fica depois de abrir o Orca de PC pela primeira vez (perfis do sistema em system/)
+          mkdir -p /tmp/od/system && P=squashfs-root/resources/profiles
+          cp -r "$P/Creality.json" "$P/Creality" /tmp/od/system/ && { cp -r "$P/OrcaFilamentLibrary.json" "$P/OrcaFilamentLibrary" /tmp/od/system/ 2>/dev/null || true; }
+          python3 tools/test_predefinicoes.py "$(cat /tmp/tok)" /tmp/m "$PWD/squashfs-root/AppRun" /tmp/flat /tmp/od || { tail -40 /tmp/api.log; exit 1; }
