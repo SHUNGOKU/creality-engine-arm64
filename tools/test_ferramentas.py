@@ -37,11 +37,11 @@ def info_of(res, name):
     return parse_info(out)[0]
 
 
-# 1. escala por eixo: cubo 20 -> 40 x 20 x 10
-r = prepare(D / "cubo_ok.stl", [{"op": "scale_xyz", "value": [2, 1, 0.5]}])
-check("escala por eixo 200%/100%/50%", r.get("tamanho_mm") == [40.0, 20.0, 10.0], r.get("tamanho_mm") or r)
+# 1. escala por eixo: cubo 20 -> 40 x 20 x 15 (volume 8000 x 2 x 1 x 0,75 = 12000)
+r = prepare(D / "cubo_ok.stl", [{"op": "scale_xyz", "value": [2, 1, 0.75]}])
+check("escala por eixo 200%/100%/75%", r.get("tamanho_mm") == [40.0, 20.0, 15.0], r.get("tamanho_mm") or r)
 i = info_of(r, "escala")
-check("  malha continua fechada e com volume certo (16000 mm3)", i.get("fechada") and abs(i.get("volume_mm3", 0) - 16000) < 1, i)
+check("  malha continua fechada e com volume certo (12000 mm3)", i.get("fechada") and abs(i.get("volume_mm3", 0) - 12000) < 1, i)
 
 # 2. espelhar em X a peca de teste: mesmo tamanho, malha fechada, volume positivo (normais para fora)
 orig = prepare(D / "previa.stl", [])
