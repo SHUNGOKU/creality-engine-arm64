@@ -14,6 +14,7 @@ Rotas:
     POST /slice?filename=peca.stl&process=...&filament=...&arrange=1&orient=0
                            corpo = bytes do arquivo (STL, 3MF, OBJ, STEP)
     GET  /gcode/<job>      baixa o G-code gerado
+    POST /inspect?filename  corpo = modelo -> erros da malha, contados pelo proprio Orca (--info)
     GET  /schema?level=simples|avancado   todas as opcoes da tela do Orca (abas, paginas, grupos)
     POST /state?process&filament  corpo = {"overrides": {...}}  valores atuais + escondidas/cinza
     Ajustes no fatiamento: ?overrides=<json> ou, sem limite de tamanho, cabecalho X-Overrides-Length: N
@@ -29,7 +30,7 @@ from flatten_profile import index, resolve  # noqa: E402
 import settings_schema as schema  # noqa: E402
 import orca_options  # noqa: E402
 
-API_VERSION = 5
+API_VERSION = 6
 
 # Operacoes de preparo testadas no Orca 2.5.1 CLI (ARM64). Aplicadas na ordem pedida.
 PREP_OPS = {
@@ -414,7 +415,10 @@ class Engine:
         model.write_bytes(data)
         out = jd / "out"
         out.mkdir()
-        cmd = [str(self.exe)] + args + ["--ensure-on-bed", "--export-stl", "--outputdir", str(out), str(model)]
+        repairing = "--repair" in args
+        # no reparo, o log em nivel "info" traz o que o Orca consertou (soldou, fechou furos...)
+        cmd = [str(self.exe)] + args + (["--debug", "3"] if repairing else []) + \
+            ["--ensure-on-bed", "--export-stl", "--outputdir", str(out), str(model)]
         if shutil.which("xvfb-run"):
             cmd = ["xvfb-run", "-a"] + cmd
         with self.lock:
@@ -432,9 +436,41 @@ class Engine:
         tris = [t for f in stls for t in read_stl_triangles(f)]
         result = jd / (pathlib.Path(safe).stem + ".stl")
         size = write_stl(tris, result)
+        with self.lock:
+            malha = self._info(stls[0]) if len(stls) == 1 else [o for f in stls for o in self._info(f)]
         self._cleanup()
-        return {"job": job, "arquivo": result.name, "tamanho_mm": size, "triangulos": len(tris),
-                "objetos": len(stls), "segundos": secs}
+        res = {"job": job, "arquivo": result.name, "tamanho_mm": size, "triangulos": len(tris),
+               "objetos": len(stls), "segundos": secs, "malha": malha}
+        if repairing:
+            res["reparo"] = parse_repair(log)
+        return res
+
+    def _info(self, model):
+        cmd = [str(self.exe), "--info", str(model)]
+        if shutil.which("xvfb-run"):
+            cmd = ["xvfb-run", "-a"] + cmd
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            return parse_info(r.stdout)
+        except subprocess.TimeoutExpired:
+            return []
+
+    def inspect(self, data, filename):
+        """Conta os erros da malha com o proprio Orca (o mesmo numero do aviso da lista de objetos dele)."""
+        ext = pathlib.Path(filename).suffix.lower()
+        if ext not in ALLOWED_EXT:
+            raise ValueError(f"formato nao suportado: {ext or '(sem extensao)'}")
+        job = "insp-" + time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+        jd = self.workdir / job
+        jd.mkdir(parents=True)
+        safe = re.sub(r"[^\w.\- ]", "_", pathlib.Path(filename).name)[:100] or f"modelo{ext}"
+        (jd / safe).write_bytes(data)
+        try:
+            with self.lock:
+                objs = self._info(jd / safe)
+        finally:
+            shutil.rmtree(jd, ignore_errors=True)
+        return {"objetos": objs}
 
     def prepared_path(self, job):
         if not re.fullmatch(r"prep-[\w\-]+", job):
@@ -483,6 +519,66 @@ $("go").onclick=async()=>{
  }catch(e){$("out").textContent="Falha: "+e}
 };
 </script></html>"""
+
+
+# ---------------------------------------------------------------- malha: verificacao e reparo
+REPAIR_RE = re.compile(r"repair_mesh: welded (\d+) vertices, removed (\d+) triangles, filled (\d+) holes, "
+                       r"reversed (\d+) and removed (\d+) shells, fixed (\d+) self-intersections")
+REPAIRED_RE = re.compile(r"\brepaired (.+?) / (.+)$")
+FAILED_RE = re.compile(r"repair of (.+?) / (.+?) failed: (.*)$")
+FAIL_PT = {"The mesh does not enclose any volume.": "A malha não envolve nenhum volume."}
+
+
+def parse_info(text):
+    """Saida de 'orca --info' (ModelObject::print_info) -> lista de objetos com os erros da malha."""
+    objs, cur = [], None
+    for line in text.splitlines():
+        line = line.strip()
+        m = re.fullmatch(r"\[(.+)\]", line)
+        if m:
+            cur = {"nome": m.group(1)}; objs.append(cur); continue
+        if cur is None or "=" not in line:
+            continue
+        k, v = [x.strip() for x in line.split("=", 1)]
+        if k == "manifold":
+            cur["fechada"] = v == "yes"
+        elif k in ("open_edges", "number_of_parts", "number_of_facets", "degenerate_facets", "edges_fixed",
+                   "facets_removed", "facets_reversed", "backwards_edges"):
+            try:
+                cur[k] = int(float(v))
+            except ValueError:
+                pass
+        elif k == "volume":
+            try:
+                cur["volume_mm3"] = round(float(v), 1)
+            except ValueError:
+                pass
+    for o in objs:
+        o.setdefault("open_edges", 0)
+        o["erros_reparados"] = sum(o.get(k, 0) for k in ("degenerate_facets", "edges_fixed", "facets_removed",
+                                                          "facets_reversed", "backwards_edges"))
+    return objs
+
+
+def parse_repair(log):
+    """Linhas de log do reparo do Orca (MeshRepair.cpp / OrcaSlicer.cpp) -> resumo por volume."""
+    out = []
+    for line in log.splitlines():
+        m = REPAIR_RE.search(line)
+        if m:
+            n = list(map(int, m.groups()))
+            out.append({"soldados": n[0], "triangulos_removidos": n[1], "furos_fechados": n[2], "cascas_invertidas": n[3],
+                        "cascas_removidas": n[4], "auto_intersecoes": n[5], "modificado": False})
+            continue
+        m = FAILED_RE.search(line)
+        if m:
+            err = m.group(3).strip()
+            out.append({"falhou": True, "erro": FAIL_PT.get(err, err), "nome": m.group(1)})
+            continue
+        m = REPAIRED_RE.search(line)
+        if m and out and not out[-1].get("falhou"):
+            out[-1]["modificado"] = True; out[-1]["nome"] = m.group(1)
+    return out
 
 
 def make_handler(engine, token):
@@ -582,7 +678,7 @@ def make_handler(engine, token):
                 except (ValueError, json.JSONDecodeError) as e:
                     return self._json(400, {"ok": False, "erro": f"corpo inválido: {e}"})
                 return self._json(200, engine.state(g("process"), g("filament"), ov))
-            if u.path not in ("/slice", "/prepare", "/jobs/slice"):
+            if u.path not in ("/slice", "/prepare", "/jobs/slice", "/inspect"):
                 return self._json(404, {"ok": False, "erro": "rota desconhecida"})
             try:
                 n = int(self.headers.get("Content-Length", "0"))
@@ -599,6 +695,13 @@ def make_handler(engine, token):
                 ovn = 0
             if 0 < ovn < len(data):
                 body_ov, data = data[:ovn].decode("utf-8"), data[ovn:]
+            if u.path == "/inspect":
+                try:
+                    res = engine.inspect(data, g("filename") or "modelo.stl")
+                except ValueError as e:
+                    return self._json(400, {"ok": False, "erro": str(e)})
+                res.update(ok=True)
+                return self._json(200, res)
             if u.path == "/prepare":
                 try:
                     ops = json.loads(g("ops") or "[]")

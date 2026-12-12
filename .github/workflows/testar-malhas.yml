@@ -1,0 +1,39 @@
+name: Testar aviso e reparo de malhas (ARM64)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  malhas:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Orca 2.5.1 ARM64 + bibliotecas
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libopengl0 libgl1 libegl1 libglx-mesa0 libgl1-mesa-dri libgtk-3-0t64 libwebkit2gtk-4.1-0 xvfb xauth > /dev/null
+          wget -q https://github.com/OrcaSlicer/OrcaSlicer/releases/download/v2.5.1/OrcaSlicer_Linux_AppImage_Ubuntu2404_aarch64_V2.5.1.AppImage -O orca.AppImage
+          chmod +x orca.AppImage && ./orca.AppImage --appimage-extract > /dev/null
+          mkdir -p res && tar -xzf profiles/orca-2.5.1-creality-profiles.tar.gz -C res
+      - name: Saida crua do Orca (--info e --repair com log)
+        run: |
+          mkdir -p /tmp/m && python3 tools/make_broken_models.py /tmp/m
+          for f in cubo_furado cubo_invertido cubos_aresta; do
+            echo "=== --info $f"; timeout 60 xvfb-run -a squashfs-root/AppRun --info /tmp/m/$f.stl 2>&1 | tail -15
+          done
+          echo "=== --repair cubo_furado"; mkdir -p /tmp/o
+          timeout 120 xvfb-run -a squashfs-root/AppRun --repair --debug 3 --export-stl --outputdir /tmp/o /tmp/m/cubo_furado.stl 2>&1 | grep -i 'repair\|weld\|fail' | head -20
+      - name: API - /inspect e /prepare com reparo
+        run: |
+          python3 tools/slice_api.py --engine "$PWD/squashfs-root/AppRun" --resources res --workdir /tmp/jobs --export-dir "" --token-file /tmp/tok --port 8765 > /tmp/api.log 2>&1 &
+          for i in $(seq 1 20); do curl -sf localhost:8765/health > /dev/null && break; sleep 1; done
+          TOK=$(cat /tmp/tok)
+          for f in cubo_ok cubo_furado cubo_dois_furos cubo_invertido cubos_aresta placa_aberta; do
+            echo "=== $f"
+            curl -s -H "X-Token: $TOK" --data-binary @/tmp/m/$f.stl "localhost:8765/inspect?filename=$f.stl"; echo
+            curl -s -H "X-Token: $TOK" --data-binary @/tmp/m/$f.stl "localhost:8765/prepare?filename=$f.stl&ops=%5B%7B%22op%22%3A%22repair%22%7D%5D" \
+              | python3 -c "import json,sys;d=json.load(sys.stdin);print({k:d.get(k) for k in ('ok','erro','malha','reparo','triangulos')})"
+          done
+          curl -s localhost:8765/health
+          tail -5 /tmp/api.log
