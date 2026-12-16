@@ -37,7 +37,7 @@ want = list(range(230, 185, -5))
 dedup = [t for i, t in enumerate(seq) if i == 0 or t != seq[i - 1]]
 check("altura da torre = 9 blocos de 10 mm", abs(maxz - 90) < 1.0, f"{maxz:.2f} mm")
 check("temperaturas em ordem: 230, 225, … 190", dedup[-len(want):] == want, dedup)
-changes = [(z_, t) for z_, t in temps if t < 230]
+changes = [(z_, t) for z_, t in temps if 150 <= t < 230]  # (o M104 S0 do fim nao conta)
 ok = all(abs(z_ - ((230 - t) // 5) * 10) < 0.7 for z_, t in changes)
 check("cada troca no começo do seu bloco (z ≈ bloco × 10 mm)", ok and len(changes) >= 8, changes[:9])
 check("borda (brim) como no Orca", "Brim" in types or "brim" in str(types).lower(), sorted(types))
