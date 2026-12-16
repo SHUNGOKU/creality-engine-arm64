@@ -72,17 +72,21 @@ SUP = {"enable_support": True, "support_type": "normal(auto)"}
 s_on = support_len(slice3mf("T.3mf", SUP))
 s_blk = support_len(slice3mf("T_bloq.3mf", SUP))
 s_off = support_len(slice3mf("T.3mf", {"enable_support": False}))
-s_enf = support_len(slice3mf("T_forcar.3mf", {"enable_support": False}))
-s_enf_on = support_len(slice3mf("T_forcar.3mf", SUP))
-s_part = support_len(slice3mf("T_forcar_parte.3mf", {"enable_support": False}))
-print(f"suporte (mm de linha): ligado={s_on:.0f} bloqueado={s_blk:.0f} desligado={s_off:.0f} "
-      f"forcado(desligado)={s_enf:.0f} forcado(ligado)={s_enf_on:.0f} forcado_parcial={s_part:.0f}")
+MAN = {"enable_support": True, "support_type": "normal(manual)"}  # manual: suporte so onde foi pintado
+s_man0 = support_len(slice3mf("T.3mf", MAN))
+s_enf = support_len(slice3mf("T_forcar.3mf", MAN))
+s_part = support_len(slice3mf("T_forcar_parte.3mf", MAN))
+s_enf_off = support_len(slice3mf("T_forcar.3mf", {"enable_support": False}))
+print(f"suporte (mm de linha): auto={s_on:.0f} bloqueado={s_blk:.0f} desligado={s_off:.0f} manual_sem_pintura={s_man0:.0f} "
+      f"manual_forcado={s_enf:.0f} manual_um_quarto={s_part:.0f} forcado_com_suporte_desligado={s_enf_off:.0f}")
 check("3MF sem pintura: suporte automático aparece", s_on > 100, f"{s_on:.0f} mm")
 check("bloquear em toda a peça: sem suporte", s_blk < 0.05 * s_on, f"{s_blk:.0f} mm")
 check("suporte desligado e sem pintura: nada", s_off == 0, f"{s_off:.0f} mm")
-check("forçar embaixo da barra com suporte desligado: suporte aparece", s_enf > 100, f"{s_enf:.0f} mm")
+check("suporte manual sem pintura: nada", s_man0 == 0, f"{s_man0:.0f} mm")
+check("suporte manual + forçar embaixo da barra: suporte aparece", s_enf > 100, f"{s_enf:.0f} mm")
 check("forçar só um quarto de cada triângulo: suporte menor (divisão lida certo)", 0 < s_part < 0.8 * s_enf,
       f"{s_part:.0f} mm de {s_enf:.0f}")
+print("obs: com o suporte desligado, o Orca ignora o forçar:", f"{s_enf_off:.0f} mm")
 
 # costura: cubo 20 mm, costura forcada na face da esquerda (x minimo)
 V2, T2 = mesh([(100, 100, 0, 120, 120, 20)])
