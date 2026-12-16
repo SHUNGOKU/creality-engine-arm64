@@ -113,7 +113,7 @@ def direct(model, pov, fov, tag):
         cfg = json.loads((WORK / src).read_text())
         cfg.update(extra)
         (d / src).write_text(json.dumps(cfg))
-    cmd = [ORCA, "--slice", "0", "--arrange", "1", "--orient", "0", "--ensure-on-bed",
+    cmd = [ORCA, "--slice", "0", "--arrange", "1", "--align_to_y_axis=0", "--orient", "0", "--ensure-on-bed",
            "--load-settings", f"{WORK/'machine.json'};{d/'process.json'}", "--load-filaments", str(d / "filament.json"),
            "--outputdir", str(d / "out"), str(model)]
     p = subprocess.run(["xvfb-run", "-a"] + cmd, capture_output=True, text=True, timeout=900)
@@ -174,7 +174,7 @@ if len(sys.argv) > 5:
             fp = user_preset("process", "process", f"P_{tag}", PROC, pov)
             ff = user_preset("filament", "filament", f"F_{tag}", FIL, fov)
             d = WORK / f"orca_{tag}"; (d / "out").mkdir(parents=True, exist_ok=True)
-            cmd = ["xvfb-run", "-a", ORCA, "--datadir", str(od), "--slice", "0", "--arrange", "1", "--orient", "0",
+            cmd = ["xvfb-run", "-a", ORCA, "--datadir", str(od), "--slice", "0", "--arrange", "1", "--align_to_y_axis=0", "--orient", "0",
                    "--ensure-on-bed", "--load-settings", f"{fm};{fp}", "--load-filaments", str(ff),
                    "--outputdir", str(d / "out"), str(WORK / mname)]
             pr = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
@@ -186,6 +186,41 @@ if len(sys.argv) > 5:
             diff = next((f"linha {i}: app={x!r} orca={y!r}" for i, (x, y) in enumerate(zip(ca, co)) if x != y),
                         "" if len(ca) == len(co) else f"tamanhos: app={len(ca)} orca={len(co)}")
             check(f"{tag}: G-code do app = Orca resolvendo as predefinições sozinho", not diff, diff or f"{len(ca)} comandos")
+
+def wall_extents(gcode, zmin, zmax):
+    """Extensao X/Y da parede externa entre duas alturas (onde a peca esta de fato na mesa)."""
+    z = x = y = 0.0; typ = None; e = [1e9, -1e9, 1e9, -1e9]
+    for l in gcode.splitlines():
+        if l.startswith(";TYPE:"): typ = l[6:].strip(); continue
+        c = l.split(";")[0]
+        if not c.startswith(("G0", "G1")): continue
+        for k, v in re.findall(r"([XYZ])(-?[\d.]+)", c):
+            if k == "X": x = float(v)
+            elif k == "Y": y = float(v)
+            else: z = float(v)
+        if typ == "Outer wall" and re.search(r"\bE[\d.]", c) and zmin <= z <= zmax:
+            e = [min(e[0], x), max(e[1], x), min(e[2], y), max(e[3], y)]
+    return e
+
+# orientacao na mesa: a barra do T (22 mm) tem que continuar no eixo X, como o app mostra
+for case in ("padrao", "suporte_normal"):
+    g = via_api(WORK / "T_22x10x20.stl", CASES[case][0])
+    e = wall_extents(g, 16.1, 20.0)
+    w, d = e[1] - e[0], e[3] - e[2]
+    check(f"T {case}: barra continua no eixo X (não girou na mesa)", abs(w - 22) < 1.0 and abs(d - 10) < 1.0,
+          f"parede externa da barra: X {w:.1f} mm × Y {d:.1f} mm (esperado 22 × 10)")
+
+# cena montada no app (arrange=0): cada peca fica onde o usuario pos
+tris = box(50, 140, 0, 70, 160, 10)  # cubo 20 x 20 x 10 centrado em (60, 150)
+write_stl(WORK / "cena_fora_do_centro.stl", tris)
+ovb = b"{}"
+q = urllib.parse.urlencode({"filename": "cena_fora_do_centro.stl", "process": PROC, "filament": FIL, "arrange": 0})
+r = json.loads(req(f"/slice?{q}", ovb + (WORK / "cena_fora_do_centro.stl").read_bytes(), {"X-Overrides-Length": "2"}))
+g = req(f"/gcode/{r['job']}").decode("utf-8", "replace") if r.get("ok") else ""
+e = wall_extents(g, 0.1, 10.0)
+cx, cy = (e[0] + e[1]) / 2, (e[2] + e[3]) / 2
+check("cena montada (arrange=0): peça fica na posição do app", r.get("ok") and abs(cx - 60) < 0.5 and abs(cy - 150) < 0.5,
+      f"centro no G-code ({cx:.1f}, {cy:.1f}), esperado (60, 150)" if r.get("ok") else r.get("erro"))
 
 # o "T" com suporte: suporte existe (linhas de suporte) e a peca nao foi deitada
 g = via_api(WORK / "T_22x10x20.stl", {"enable_support": True, "support_type": "normal(auto)"})
