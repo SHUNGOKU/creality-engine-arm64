@@ -117,4 +117,61 @@ for name, want in (("cubo_costura_esq.3mf", 100.0), ("cubo_costura_dir.3mf", 120
           f"{near}/{len(xs)} camadas com X≈{want:.0f}")
 xs0 = seam_x(slice3mf("cubo.3mf", {}))
 print("sem pintura, X das costuras:", sorted(set(round(x) for x in xs0))[:6])
+# 3MF sem pintura = STL (o caminho do 3MF nao muda o G-code) e o 3MF no formato que o app grava
+# (vertices repetidos juntados, numeros como o Kotlin escreve: "99.0", "1.0E-5")
+import struct
+def java_float(v):
+    f = struct.unpack("f", struct.pack("f", v))[0]
+    for d in range(1, 10):
+        t = "%.*g" % (d, f)
+        if struct.unpack("f", struct.pack("f", float(t)))[0] == f:
+            break
+    x = float(t)
+    if x == 0: return "0.0"
+    if 1e-3 <= abs(x) < 1e7:
+        r = repr(x); return r if "." in r or "e" in r else r + ".0"
+    m, e = ("%.*e" % (d - 1, x)).split("e")
+    if "." not in m: m += ".0"
+    return f"{m}E{int(e)}"
+import zipfile
+def write_like_app(path, V, T, supports):
+    idx, verts, tris = {}, [], []
+    for t in T:
+        tri = []
+        for i in t:
+            key = tuple(struct.pack("f", c) for c in V[i])
+            if key not in idx: idx[key] = len(verts); verts.append(V[i])
+            tri.append(idx[key])
+        tris.append(tri)
+    body = ['<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model"><mesh><vertices>']
+    body += ['<vertex x="%s" y="%s" z="%s"/>' % tuple(java_float(c) for c in v) for v in verts]
+    body.append("</vertices><triangles>")
+    for i, t in enumerate(tris):
+        body.append('<triangle v1="%d" v2="%d" v3="%d"%s/>' % (*t, (' paint_supports="%s"' % supports[i]) if i in supports else ""))
+    body.append('</triangles></mesh></object></resources><build><item objectid="1"/></build></model>')
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", paint3mf.CT); z.writestr("_rels/.rels", paint3mf.RELS); z.writestr("3D/3dmodel.model", "".join(body))
+
+def commands(g):
+    return [l.split(";", 1)[0].strip() for l in g.splitlines() if l.split(";", 1)[0].strip()]
+
+import struct as _s
+stl = WORK / "T.stl"
+with open(stl, "wb") as fh:
+    fh.write(b"T".ljust(80, b"\0")); fh.write(_s.pack("<I", len(T)))
+    for t in T:
+        fh.write(_s.pack("<3f", 0, 0, 0))
+        for i in t: fh.write(_s.pack("<3f", *V[i]))
+        fh.write(b"\0\0")
+def slice_file(path, ov):
+    ovb = json.dumps(ov).encode()
+    q = urllib.parse.urlencode({"filename": path.name, "arrange": 0})
+    r = json.loads(req(f"/slice?{q}", ovb + path.read_bytes(), {"X-Overrides-Length": str(len(ovb))}))
+    return req(f"/gcode/{r['job']}").decode("utf-8", "replace") if r.get("ok") else ""
+c_stl = commands(slice_file(stl, SUP)); c_3mf = commands(slice3mf("T.3mf", SUP))
+check("3MF sem pintura dá o mesmo G-code que o STL", c_stl == c_3mf and len(c_stl) > 1000, f"{len(c_stl)} x {len(c_3mf)} comandos")
+write_like_app(WORK / "T_app.3mf", V, T, {i: paint3mf.leaf(1) for i in down_bar})
+s_app = support_len(slice3mf("T_app.3mf", MAN))
+check("3MF no formato do app (vértices juntados, números do Kotlin): pintura vale igual", abs(s_app - s_enf) < 1, f"{s_app:.0f} mm (esperado {s_enf:.0f})")
+
 print("FALHAS:", falhas); sys.exit(1 if falhas else 0)
