@@ -21,7 +21,7 @@ jobs:
           mkdir -p /tmp/m /tmp/flat && python3 tools/make_broken_models.py /tmp/m
           V=$(find res -type d -name Creality | head -1)
           python3 tools/flatten_profile.py "$V" machine "Creality Ender-3 V3 SE 0.4 nozzle" /tmp/flat/machine.json
-          python3 tools/slice_api.py --engine "$PWD/squashfs-root/AppRun" --resources res --workdir /tmp/jobs --export-dir "" --token-file /tmp/tok --port 8765 > /tmp/api.log 2>&1 &
+          mkdir -p /tmp/exp && python3 tools/slice_api.py --engine "$PWD/squashfs-root/AppRun" --resources res --workdir /tmp/jobs --export-dir /tmp/exp/Fatiador --token-file /tmp/tok --port 8765 > /tmp/api.log 2>&1 &
           for i in $(seq 1 20); do curl -sf localhost:8765/health > /dev/null && break; sleep 1; done
           # pasta de dados do Orca como fica depois de abrir o Orca de PC pela primeira vez (perfis do sistema em system/)
           mkdir -p /tmp/od/system && cp -r squashfs-root/resources/profiles/. /tmp/od/system/

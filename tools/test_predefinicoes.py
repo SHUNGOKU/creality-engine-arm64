@@ -106,6 +106,18 @@ check("compatibilidade: o Orca lê a predefinição exportada (herdando do siste
           l for l in (logf.read_text(errors="replace").splitlines() if logf.exists() else [])
           if re.search(r"Minha|Meu PLA|user|inherit|load_user|vendor|system|data_dir|error", l, re.I))[-6000:])
 
+# 3b. salvar=0: o G-code nao vai sozinho para a pasta de exportacao (o app salva pelo botao Salvar)
+exp = pathlib.Path("/tmp/exp/Fatiador")
+before = set(exp.glob("*.gcode")) if exp.exists() else set()
+q0 = urllib.parse.urlencode({"filename": "sem_copia.stl", "process": PROC, "filament": FIL, "salvar": 0})
+r0 = json.loads(req(f"/slice?{q0}", b"{}" + model.read_bytes(), {"X-Overrides-Length": "2"}))
+after = set(exp.glob("*.gcode")) if exp.exists() else set()
+check("salvar=0: fatia e não copia para Downloads", r0.get("ok") and "salvo_em" not in r0 and after == before,
+      {k: r0.get(k) for k in ("ok", "salvo_em", "arquivo")})
+q1 = urllib.parse.urlencode({"filename": "com_copia.stl", "process": PROC, "filament": FIL})
+r1 = json.loads(req(f"/slice?{q1}", b"{}" + model.read_bytes(), {"X-Overrides-Length": "2"}))
+check("sem salvar=0 (apps antigos): continua copiando", r1.get("ok") and pathlib.Path(r1.get("salvo_em", "/x")).exists(), r1.get("salvo_em"))
+
 # 4. erros claros
 e = jpost("/preset/export", {"tipo": "process", "nome": "x", "herda": PROC, "valores": {"wall_loops": "abc"}})
 check("valor inválido ao exportar: erro claro", not e.get("ok") and "Voltas" in e.get("erro", ""), e)

@@ -21,6 +21,7 @@ Rotas:
     POST /export3mf?filename=x.stl&process=&filament=  (como /slice) -> projeto 3MF do Orca; GET /project/<job>
     POST /preset/export    corpo = {"tipo","nome","herda","valores"} -> JSON de predefinicao do usuario do Orca
     POST /preset/import?filename=x.json  corpo = .json/.zip/.orca_filament -> valores para o app
+    salvar=0 em /slice e /jobs/slice (ou "salvar": false em /calib/temp): nao copia o G-code para a pasta de exportacao.
     Ajustes no fatiamento: ?overrides=<json> ou, sem limite de tamanho, cabecalho X-Overrides-Length: N
     e os N primeiros bytes do corpo com o JSON (o modelo vem logo depois).
 Token: cabecalho "X-Token: <token>" ou parametro ?token=<token>.
@@ -37,7 +38,7 @@ import orca_options  # noqa: E402
 import presets  # noqa: E402
 import calib  # noqa: E402
 
-API_VERSION = 12
+API_VERSION = 13
 
 # Operacoes de preparo testadas no Orca 2.5.1 CLI (ARM64). Aplicadas na ordem pedida.
 PREP_OPS = {
@@ -472,6 +473,7 @@ class Engine:
         if shutil.which("xvfb-run"):
             cmd = ["xvfb-run", "-a"] + cmd
         return {"job": job, "jd": jd, "out": out, "cmd": cmd, "safe": safe, "process": process, "filament": filament,
+                "save": (names or {}).get("salvar", True),
                 "applied": applied, "temps": {"bico": schema.read_value(schema.BY_KEY["nozzle_temperature"], fil_cfg),
                                               "mesa": bed_temp(proc_cfg, fil_cfg)}}
 
@@ -523,7 +525,8 @@ class Engine:
                             stats[label] = line.split("=", 1)[-1].split(":", 1)[-1].strip()
         result.update(ok=True, estatisticas=stats, arquivo=final.name,
                       tamanho_kb=final.stat().st_size // 1024, gcode_url=f"/gcode/{job}")
-        if self.export_dir and self.export_dir.parent.exists():
+        # copia automatica para Downloads: so se o app pedir (salvar=0 = o usuario salva pelo botao Salvar)
+        if meta.get("save", True) and self.export_dir and self.export_dir.parent.exists():
             try:
                 self.export_dir.mkdir(parents=True, exist_ok=True)
                 dest = self.export_dir / final.name
@@ -936,7 +939,8 @@ def make_handler(engine, token):
                     calib.write_3mf(f, tris, [(z_, f"M104 S{t}") for z_, t in changes])
                     ov = dict(body.get("overrides") or {}); ov.update(cov)
                     job = engine.start_job(f.read_bytes(), f.name, body.get("process"), body.get("filament"), 0, 0, ov,
-                                           {"process": body.get("nome_processo"), "filament": body.get("nome_filamento")})
+                                           {"process": body.get("nome_processo"), "filament": body.get("nome_filamento"),
+                                            "salvar": bool(body.get("salvar", True))})
                 except (ValueError, json.JSONDecodeError, mesh_ops.MeshError) as e:
                     return self._json(400, {"ok": False, "erro": str(e)})
                 return self._json(200, {"ok": True, "job": job, "altura_mm": round(h, 2),
@@ -1009,7 +1013,7 @@ def make_handler(engine, token):
                     raise ValueError("overrides deve ser um objeto JSON")
                 args = (data, g("filename") or "modelo.stl", g("process"), g("filament"),
                         None if g("arrange") is None else int(g("arrange")), int(g("orient") or 0), ov,
-                        {"process": g("nome_processo"), "filament": g("nome_filamento")})
+                        {"process": g("nome_processo"), "filament": g("nome_filamento"), "salvar": g("salvar") != "0"})
                 if u.path == "/jobs/slice":
                     return self._json(200, {"ok": True, "job": engine.start_job(*args)})
                 if u.path == "/export3mf":
