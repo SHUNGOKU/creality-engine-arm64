@@ -34,7 +34,7 @@ import mesh_ops  # noqa: E402
 import orca_options  # noqa: E402
 import presets  # noqa: E402
 
-API_VERSION = 9
+API_VERSION = 10
 
 # Operacoes de preparo testadas no Orca 2.5.1 CLI (ARM64). Aplicadas na ordem pedida.
 PREP_OPS = {
