@@ -17,6 +17,7 @@ Rotas:
     POST /inspect?filename  corpo = modelo -> erros da malha, contados pelo proprio Orca (--info)
     GET  /schema?level=simples|avancado   todas as opcoes da tela do Orca (abas, paginas, grupos)
     POST /state?process&filament  corpo = {"overrides": {...}}  valores atuais + escondidas/cinza
+    POST /calib/temp  corpo = {"inicio":230,"fim":190,"process","filament","overrides"} -> job (torre de temperatura)
     POST /export3mf?filename=x.stl&process=&filament=  (como /slice) -> projeto 3MF do Orca; GET /project/<job>
     POST /preset/export    corpo = {"tipo","nome","herda","valores"} -> JSON de predefinicao do usuario do Orca
     POST /preset/import?filename=x.json  corpo = .json/.zip/.orca_filament -> valores para o app
@@ -34,8 +35,9 @@ import settings_schema as schema  # noqa: E402
 import mesh_ops  # noqa: E402
 import orca_options  # noqa: E402
 import presets  # noqa: E402
+import calib  # noqa: E402
 
-API_VERSION = 11
+API_VERSION = 12
 
 # Operacoes de preparo testadas no Orca 2.5.1 CLI (ARM64). Aplicadas na ordem pedida.
 PREP_OPS = {
@@ -158,6 +160,7 @@ STAT_KEYS = {
 class Engine:
     def __init__(self, exe, resources, workdir, export_dir):
         self.exe = pathlib.Path(exe).expanduser().resolve()
+        self.resources = pathlib.Path(resources).expanduser().resolve()
         self.vendor = self._find_vendor(pathlib.Path(resources).expanduser().resolve())
         self.idx = index(self.vendor)
         self.workdir = pathlib.Path(workdir).expanduser()
@@ -919,6 +922,25 @@ def make_handler(engine, token):
                 except (ValueError, json.JSONDecodeError) as e:
                     return self._json(400, {"ok": False, "erro": f"corpo inválido: {e}"})
                 return self._json(200, engine.state(g("process"), g("filament"), ov))
+            if u.path == "/calib/temp":
+                # torre de temperatura do Orca (modelo e ajustes dele; trocas por altura no 3MF)
+                try:
+                    n = int(self.headers.get("Content-Length", "0") or 0)
+                    body = json.loads(self.rfile.read(n) or b"{}") if 0 < n < 4 * 2**20 else {}
+                    cdir = calib.find_calib_dir(engine.resources, engine.exe)
+                    if cdir is None:
+                        raise ValueError("não achei os modelos de calibração do Orca (resources/calib)")
+                    tris, changes, cov, h = calib.temp_tower(cdir, body.get("inicio", 230), body.get("fim", 190))
+                    jd = engine.workdir / "calib"; jd.mkdir(parents=True, exist_ok=True)
+                    f = jd / "torre_temperatura.3mf"
+                    calib.write_3mf(f, tris, [(z_, f"M104 S{t}") for z_, t in changes])
+                    ov = dict(body.get("overrides") or {}); ov.update(cov)
+                    job = engine.start_job(f.read_bytes(), f.name, body.get("process"), body.get("filament"), 0, 0, ov,
+                                           {"process": body.get("nome_processo"), "filament": body.get("nome_filamento")})
+                except (ValueError, json.JSONDecodeError, mesh_ops.MeshError) as e:
+                    return self._json(400, {"ok": False, "erro": str(e)})
+                return self._json(200, {"ok": True, "job": job, "altura_mm": round(h, 2),
+                                        "trocas": [{"z": z_, "temperatura": t} for z_, t in changes]})
             if u.path == "/preset/export":
                 try:
                     n = int(self.headers.get("Content-Length", "0") or 0)
