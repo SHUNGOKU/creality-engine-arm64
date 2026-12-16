@@ -222,6 +222,32 @@ cx, cy = (e[0] + e[1]) / 2, (e[2] + e[3]) / 2
 check("cena montada (arrange=0): peça fica na posição do app", r.get("ok") and abs(cx - 60) < 0.5 and abs(cy - 150) < 0.5,
       f"centro no G-code ({cx:.1f}, {cy:.1f}), esperado (60, 150)" if r.get("ok") else r.get("erro"))
 
+# projeto 3MF (salvar projeto): o 3MF que o Orca grava, aberto de novo no Orca sem nenhuma configuracao extra,
+# tem que dar o mesmo G-code que o app fatiando a mesma cena
+for case in ("padrao", "predefinicao_usuario", "suporte_normal"):
+    app_ov = CASES[case][0]
+    write_stl(WORK / "cena_T.stl", [tuple((x + 50, y + 140, z) for (x, y, z) in t) for t in t_shape()])
+    ovb = json.dumps(app_ov).encode()
+    q = urllib.parse.urlencode({"filename": "cena_T.stl", "process": PROC, "filament": FIL, "arrange": 0,
+                                "nome_processo": "Minha Predef", "nome_filamento": "Meu PLA"})
+    r = json.loads(req(f"/export3mf?{q}", ovb + (WORK / "cena_T.stl").read_bytes(), {"X-Overrides-Length": str(len(ovb))}))
+    if not r.get("ok"):
+        check(f"projeto 3MF {case}: gerar", False, r); continue
+    proj = WORK / f"projeto_{case}.3mf"; proj.write_bytes(req(r["url"]))
+    d = WORK / f"proj_{case}"; (d / "out").mkdir(parents=True, exist_ok=True)
+    pr = subprocess.run(["xvfb-run", "-a", ORCA, "--slice", "0", "--outputdir", str(d / "out"), str(proj)],
+                        capture_output=True, text=True, timeout=900)
+    g = list((d / "out").glob("*.gcode"))
+    if not g:
+        check(f"projeto 3MF {case}: o Orca fatia o projeto salvo", False, (pr.stdout + pr.stderr)[-600:]); continue
+    co = commands(g[0].read_text(errors="replace"))
+    q2 = urllib.parse.urlencode({"filename": "cena_T.stl", "process": PROC, "filament": FIL, "arrange": 0})
+    r2 = json.loads(req(f"/slice?{q2}", ovb + (WORK / "cena_T.stl").read_bytes(), {"X-Overrides-Length": str(len(ovb))}))
+    ca = commands(req(f"/gcode/{r2['job']}").decode("utf-8", "replace"))
+    diff = next((f"linha {i}: app={x!r} projeto={y!r}" for i, (x, y) in enumerate(zip(ca, co)) if x != y),
+                "" if len(ca) == len(co) else f"tamanhos: app={len(ca)} projeto={len(co)}")
+    check(f"projeto 3MF {case}: Orca fatiando o projeto salvo = app", not diff, diff or f"{len(ca)} comandos, {proj.stat().st_size // 1024} KB")
+
 # o "T" com suporte: suporte existe (linhas de suporte) e a peca nao foi deitada
 g = via_api(WORK / "T_22x10x20.stl", {"enable_support": True, "support_type": "normal(auto)"})
 check("T com suporte: G-code tem linhas de suporte", ";TYPE:Support" in g or "; FEATURE: Support" in g,

@@ -17,6 +17,7 @@ Rotas:
     POST /inspect?filename  corpo = modelo -> erros da malha, contados pelo proprio Orca (--info)
     GET  /schema?level=simples|avancado   todas as opcoes da tela do Orca (abas, paginas, grupos)
     POST /state?process&filament  corpo = {"overrides": {...}}  valores atuais + escondidas/cinza
+    POST /export3mf?filename=x.stl&process=&filament=  (como /slice) -> projeto 3MF do Orca; GET /project/<job>
     POST /preset/export    corpo = {"tipo","nome","herda","valores"} -> JSON de predefinicao do usuario do Orca
     POST /preset/import?filename=x.json  corpo = .json/.zip/.orca_filament -> valores para o app
     Ajustes no fatiamento: ?overrides=<json> ou, sem limite de tamanho, cabecalho X-Overrides-Length: N
@@ -34,7 +35,7 @@ import mesh_ops  # noqa: E402
 import orca_options  # noqa: E402
 import presets  # noqa: E402
 
-API_VERSION = 10
+API_VERSION = 11
 
 # Operacoes de preparo testadas no Orca 2.5.1 CLI (ARM64). Aplicadas na ordem pedida.
 PREP_OPS = {
@@ -279,6 +280,29 @@ class Engine:
                 rc, log = -1, f"tempo esgotado (15 min)\n{e.stdout or ''}{e.stderr or ''}"
             secs = round(time.time() - t0, 1)
         return self._finish_slice(meta, rc, log, secs)
+
+    def export_project(self, data, filename, process=None, filament=None, overrides=None, names=None):
+        """Projeto 3MF do Orca (modelo + predefinicoes), sem fatiar: abre no Orca de PC com as mesmas configuracoes.
+        O proprio Orca grava o arquivo (--export-3mf). A cena do app ja vem posicionada: arrange 0."""
+        meta = self._setup_slice(data, filename, process, filament, 0, 0, overrides, names)
+        cmd = list(meta["cmd"])
+        i = cmd.index("--slice"); del cmd[i:i + 2]
+        cmd[-1:-1] = ["--export-3mf", "projeto.3mf"]
+        with self.lock:
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+                rc, log = r.returncode, r.stdout + r.stderr
+            except subprocess.TimeoutExpired as e:
+                rc, log = -1, f"tempo esgotado\n{e.stdout or ''}{e.stderr or ''}"
+        out = meta["out"] / "projeto.3mf"
+        (meta["jd"] / "log.txt").write_text(log)
+        if not out.exists():
+            raise RuntimeError(f"o motor nao gerou o 3MF (saida {rc})\n{log[-3000:]}")
+        return {"job": meta["job"], "tamanho_kb": out.stat().st_size // 1024, "ajustes": meta["applied"]}
+
+    def project_path(self, job):
+        p = self.workdir / job / "out" / "projeto.3mf"
+        return p if re.fullmatch(r"[\w\-]+", job) and p.exists() else None
 
     # ---------------- fatiamento em segundo plano, com progresso real do Orca (--pipe) ----------------
     def start_job(self, data, filename, process=None, filament=None, arrange=None, orient=0, overrides=None, names=None):
@@ -849,6 +873,18 @@ def make_handler(engine, token):
                 with p.open("rb") as fh:
                     shutil.copyfileobj(fh, self.wfile)
                 return
+            m = re.fullmatch(r"/project/([\w\-]+)", u.path)
+            if m:
+                p = engine.project_path(m.group(1))
+                if not p:
+                    return self._json(404, {"ok": False, "erro": "projeto nao encontrado"})
+                self.send_response(200)
+                self.send_header("Content-Type", "model/3mf")
+                self.send_header("Content-Length", str(p.stat().st_size))
+                self.end_headers()
+                with p.open("rb") as fh:
+                    shutil.copyfileobj(fh, self.wfile)
+                return
             m = re.fullmatch(r"/gcode/([\w\-]+)", u.path)
             if m:
                 p = engine.gcode_path(m.group(1))
@@ -907,7 +943,7 @@ def make_handler(engine, token):
                     return self._json(400, {"ok": False, "erro": f"não consegui ler o arquivo: {e}"})
                 res.update(ok=True)
                 return self._json(200, res)
-            if u.path not in ("/slice", "/prepare", "/jobs/slice", "/inspect"):
+            if u.path not in ("/slice", "/prepare", "/jobs/slice", "/inspect", "/export3mf"):
                 return self._json(404, {"ok": False, "erro": "rota desconhecida"})
             try:
                 n = int(self.headers.get("Content-Length", "0"))
@@ -954,6 +990,14 @@ def make_handler(engine, token):
                         {"process": g("nome_processo"), "filament": g("nome_filamento")})
                 if u.path == "/jobs/slice":
                     return self._json(200, {"ok": True, "job": engine.start_job(*args)})
+                if u.path == "/export3mf":
+                    try:
+                        res = engine.export_project(args[0], args[1], args[2], args[3], ov, args[7])
+                    except RuntimeError as e:
+                        msg = str(e).split("\n", 1)
+                        return self._json(500, {"ok": False, "erro": msg[0], "log": msg[1] if len(msg) > 1 else ""})
+                    res.update(ok=True, url=f"/project/{res['job']}")
+                    return self._json(200, res)
                 res = engine.slice(*args)
             except json.JSONDecodeError:
                 return self._json(400, {"ok": False, "erro": "overrides com JSON inválido"})
