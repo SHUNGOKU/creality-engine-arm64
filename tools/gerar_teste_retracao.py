@@ -9,7 +9,7 @@ Como a linha de comando nao tem esse modo, o Orca fatia a torre uma vez para cad
 (sem mudar mais nada) e cada camada do G-code final e copiada, inteira, do fatiamento com o comprimento daquela
 altura. Todas as linhas saem do proprio Orca.
 
-Uso: gerar_teste_retracao.py <token> <AppRun> <calib_dir> <saida.gcode> [inicio fim passo]"""
+Uso: gerar_teste_retracao.py <token> <AppRun> <calib_dir> <saida.gcode> [inicio fim passo [temp_bico]]"""
 import json, math, pathlib, re, shutil, subprocess, sys, urllib.parse, urllib.request
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import mesh_ops
@@ -17,6 +17,7 @@ from slice_api import read_stl_triangles
 
 TOK, ORCA, CAL, OUT = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3]), pathlib.Path(sys.argv[4])
 START, END, STEP = (float(x) for x in (sys.argv[5:8] if len(sys.argv) >= 8 else ("0", "2", "0.1")))
+TEMP = int(sys.argv[8]) if len(sys.argv) >= 9 and sys.argv[8] else None
 BASE = "http://127.0.0.1:8765"
 W = pathlib.Path("/tmp/retracao"); shutil.rmtree(W, ignore_errors=True); W.mkdir()
 
@@ -55,6 +56,9 @@ CALIB = {"enable_wrapping_detection": False, "wipe_inward": False, "resonance_av
          "wall_loops": 2, "top_shell_layers": 0, "bottom_shell_layers": 3, "sparse_infill_density": 0,
          "initial_layer_print_height": 0.2, "layer_height": 0.2, "alternate_extra_wall": False, "seam_position": "aligned",
          "wall_sequence": "inner wall/outer wall", "overhang_reverse": False, "precise_z_height": False, "seam_slope_type": "none"}
+if TEMP:
+    if not 170 <= TEMP <= 300: sys.exit("temperatura fora de 170-300")
+    CALIB.update(nozzle_temperature=TEMP, nozzle_temperature_initial_layer=TEMP)
 lengths = [round(START + i * STEP, 4) for i in range(int(round((END - START) / STEP)) + 1)]
 
 def layers_of(g):
@@ -119,5 +123,8 @@ for z_, L_, amt in events:
 print("comprimento: retracoes medidas (min-max, quantidade)")
 for L_ in sorted(summary):
     v = summary[L_]; print(f"  {L_:.1f} mm: {min(v):.3f}-{max(v):.3f} ({len(v)})")
+temps = sorted(set(re.findall(r"(?m)^M10[49] S(\d+)", OUT.read_text())) - {"0"})
+print("temperaturas do bico no arquivo:", temps)
+if TEMP and temps != [str(TEMP)]: bad += 1
 print("altura total:", max(z for z in zs if z), "mm; camadas:", len(zs))
 sys.exit(1 if bad else 0)

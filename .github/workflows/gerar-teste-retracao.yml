@@ -1,6 +1,10 @@
 name: Gerar G-code do teste de retracao (Orca, V3 SE)
 on:
   workflow_dispatch:
+    inputs:
+      temp:
+        description: Temperatura do bico (vazio = a do perfil)
+        default: ""
 permissions:
   contents: write
 jobs:
@@ -21,10 +25,11 @@ jobs:
           python3 tools/slice_api.py --engine "$PWD/squashfs-root/AppRun" --resources res --workdir /tmp/jobs --export-dir "" --token-file /tmp/tok --port 8765 > /tmp/api.log 2>&1 &
           for i in $(seq 1 20); do curl -sf localhost:8765/health > /dev/null && break; sleep 1; done
           mkdir -p amostras
-          python3 tools/gerar_teste_retracao.py "$(cat /tmp/tok)" "$PWD/squashfs-root/AppRun" squashfs-root/resources/calib amostras/teste_retracao_0-2mm_V3SE.gcode || { tail -30 /tmp/api.log; exit 1; }
+          T="${{ inputs.temp }}"; OUTF=amostras/teste_retracao_0-2mm_V3SE${T:+_${T}C}.gcode; echo "OUTF=$OUTF" >> $GITHUB_ENV
+          python3 tools/gerar_teste_retracao.py "$(cat /tmp/tok)" "$PWD/squashfs-root/AppRun" squashfs-root/resources/calib $OUTF 0 2 0.1 "$T" || { tail -30 /tmp/api.log; exit 1; }
       - name: Guardar no repositorio
         run: |
           git config user.name "Claude"; git config user.email "noreply@anthropic.com"
-          git add amostras/teste_retracao_0-2mm_V3SE.gcode tools/gerar_teste_retracao.py
+          git add $OUTF tools/gerar_teste_retracao.py
           git commit -m "Amostra: teste de retracao do Orca (0 a 2 mm), V3 SE" || true
           git pull --rebase -q && git push
