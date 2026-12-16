@@ -434,10 +434,10 @@ class Engine:
         self._write(fil_cfg, jd / "cfg" / "filament.json")
         out = jd / "out"
         out.mkdir()
-        # --align_to_y_axis=0: sem isso, o "organizar" do Orca gira a peca 90 graus em impressoras i3 (como a V3 SE)
+        # --align-to-y-axis=0: sem isso, o "organizar" do Orca gira a peca 90 graus em impressoras i3 (como a V3 SE)
         # para o lado comprido ficar no eixo Y. O Orca de PC so faz isso quando se aperta Organizar; ao abrir um
         # arquivo, a peca fica como esta. Aqui o app mostra a peca como esta, entao o G-code tem que seguir igual.
-        cmd = [str(self.exe), "--slice", "0", "--arrange", str(int(arrange)), "--align_to_y_axis=0", "--orient", str(int(orient)),
+        cmd = [str(self.exe), "--slice", "0", "--arrange", str(int(arrange)), "--align-to-y-axis=0", "--orient", str(int(orient)),
                "--ensure-on-bed",
                "--load-settings", f"{jd/'cfg'/'machine.json'};{jd/'cfg'/'process.json'}",
                "--load-filaments", str(jd / "cfg" / "filament.json"),

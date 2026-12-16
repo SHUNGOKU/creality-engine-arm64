@@ -113,7 +113,7 @@ def direct(model, pov, fov, tag):
         cfg = json.loads((WORK / src).read_text())
         cfg.update(extra)
         (d / src).write_text(json.dumps(cfg))
-    cmd = [ORCA, "--slice", "0", "--arrange", "1", "--align_to_y_axis=0", "--orient", "0", "--ensure-on-bed",
+    cmd = [ORCA, "--slice", "0", "--arrange", "1", "--align-to-y-axis=0", "--orient", "0", "--ensure-on-bed",
            "--load-settings", f"{WORK/'machine.json'};{d/'process.json'}", "--load-filaments", str(d / "filament.json"),
            "--outputdir", str(d / "out"), str(model)]
     p = subprocess.run(["xvfb-run", "-a"] + cmd, capture_output=True, text=True, timeout=900)
@@ -174,7 +174,7 @@ if len(sys.argv) > 5:
             fp = user_preset("process", "process", f"P_{tag}", PROC, pov)
             ff = user_preset("filament", "filament", f"F_{tag}", FIL, fov)
             d = WORK / f"orca_{tag}"; (d / "out").mkdir(parents=True, exist_ok=True)
-            cmd = ["xvfb-run", "-a", ORCA, "--datadir", str(od), "--slice", "0", "--arrange", "1", "--align_to_y_axis=0", "--orient", "0",
+            cmd = ["xvfb-run", "-a", ORCA, "--datadir", str(od), "--slice", "0", "--arrange", "1", "--align-to-y-axis=0", "--orient", "0",
                    "--ensure-on-bed", "--load-settings", f"{fm};{fp}", "--load-filaments", str(ff),
                    "--outputdir", str(d / "out"), str(WORK / mname)]
             pr = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
