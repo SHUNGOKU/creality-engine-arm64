@@ -930,7 +930,7 @@ def make_handler(engine, token):
                     cdir = calib.find_calib_dir(engine.resources, engine.exe)
                     if cdir is None:
                         raise ValueError("não achei os modelos de calibração do Orca (resources/calib)")
-                    tris, changes, cov, h = calib.temp_tower(cdir, body.get("inicio", 230), body.get("fim", 190))
+                    tris, changes, cov, h = calib.temp_tower(calib.tower_stl(engine, cdir), body.get("inicio", 230), body.get("fim", 190))
                     jd = engine.workdir / "calib"; jd.mkdir(parents=True, exist_ok=True)
                     f = jd / "torre_temperatura.3mf"
                     calib.write_3mf(f, tris, [(z_, f"M104 S{t}") for z_, t in changes])

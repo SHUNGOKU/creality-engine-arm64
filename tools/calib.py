@@ -37,13 +37,40 @@ def _cut_at(tris, height, keep):
     return lower if keep == "lower" else upper
 
 
-def temp_tower(calib_dir, start, end, layer_h=0.2):
+def tower_stl(engine, calib_dir):
+    """O Orca guarda a torre comprimida (temperature_tower.drc, Draco). O proprio Orca converte para STL
+    (--export-stl) uma vez; a copia fica guardada."""
+    import shutil, subprocess
+    plain = calib_dir / "temperature_tower" / "temperature_tower.stl"
+    if plain.exists():
+        return plain
+    cache = engine.workdir / "calib" / "temperature_tower.stl"
+    if cache.exists():
+        return cache
+    drc = calib_dir / "temperature_tower" / "temperature_tower.drc"
+    if not drc.exists():
+        raise ValueError("o modelo da torre de temperatura do Orca não foi encontrado")
+    out = engine.workdir / "calib" / "conv"
+    shutil.rmtree(out, ignore_errors=True); out.mkdir(parents=True)
+    cmd = [str(engine.exe), "--export-stl", "--outputdir", str(out), str(drc)]
+    if shutil.which("xvfb-run"):
+        cmd = ["xvfb-run", "-a"] + cmd
+    with engine.lock:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    stls = sorted(out.rglob("*.stl"))
+    if not stls:
+        raise ValueError("o Orca não converteu a torre: " + (r.stdout + r.stderr)[-300:])
+    shutil.copy(stls[0], cache)
+    return cache
+
+
+def temp_tower(stl_path, start, end, layer_h=0.2):
     """Triangulos da torre (start = bloco de baixo, end = bloco de cima) e as trocas de temperatura."""
     start, end = int(round(start)), int(round(end))
     if not (150 <= end < start <= 350) or (start - end) % STEP:
         raise ValueError("a torre vai do mais quente (embaixo) ao mais frio (em cima), de 5 em 5 °C, entre 150 e 350 °C")
     from slice_api import read_stl_triangles
-    tris = read_stl_triangles(calib_dir / "temperature_tower" / "temperature_tower.stl")
+    tris = read_stl_triangles(stl_path)
     tris = mesh_ops.drop_to_bed(tris)
     eps = 1e-3
     tris = _cut_at(tris, ((500 - end) // STEP + 1) * BLOCK_H - eps, "lower")   # corta em cima (como o Orca)
